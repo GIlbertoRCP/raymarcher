@@ -44,6 +44,10 @@ struct BatchOptions {
   int integrator;
   int disk;
   int crossing;  // rm::Crossing for RK4 disk crossings (0: linear)
+  double far_radius = 0;       // rm::TraceOptions: growing RK4 step beyond this radius (0: off)
+  double far_power = 0;
+  double escape_outgoing = 0;  // outgoing rays beyond this radius are escaped (0: off)
+  double step_cap = 0;         // RK4 step at most step_cap r (0: off)
 };
 
 /** Result of one ray in a batch. */

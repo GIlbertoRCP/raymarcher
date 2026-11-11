@@ -116,7 +116,37 @@ struct TraceOptions {
   Real rtol;           // RK45 relative tolerance
   Real length_scale;   // RK45 absolute tolerance on x is rtol * length_scale
   int crossing;        // RK4 disk crossing: CROSSING_LINEAR (zero-initialised) or CROSSING_HERMITE
+  // Phase 4 step 7 speed-ups, off by default. RK4 step h = step_fraction r (r / far_radius)^far_power beyond far_radius
+  // (a growing step where the field is weak); escape_outgoing > 0: a ray moving outwards beyond that radius is escaped
+  // (it cannot come back once past the photon region and the disk; exact for rays that carry no light).
+  Real far_radius = Real(0);
+  Real far_power = Real(0);
+  Real escape_outgoing = Real(0);
+  Real step_cap = Real(0);  // > 0: the RK4 step is at most step_cap r
 };
+
+/**
+ * The RK4 step at coordinate radius r: step_fraction r, grown by (r / far_radius)^far_power beyond far_radius, at most
+ * step_cap r, at least min_step. dhdr (optional) is dh/dr for the symbolic tangents (0 at min_step).
+ */
+template <typename Real>
+RM_HD inline Real rk4_step(const TraceOptions<Real>& opt, Real r, Real* dhdr = nullptr) {
+  Real h = opt.step_fraction * r, slope = opt.step_fraction;
+  if (opt.far_radius > Real(0) && r > opt.far_radius) {
+    h = h * pow(r / opt.far_radius, opt.far_power);
+    slope = (Real(1) + opt.far_power) * h / r;
+  }
+  if (opt.step_cap > Real(0) && h > opt.step_cap * r) {
+    h = opt.step_cap * r;
+    slope = opt.step_cap;
+  }
+  if (h < opt.min_step) {
+    h = opt.min_step;
+    slope = Real(0);
+  }
+  if (dhdr) *dhdr = slope;
+  return h;
+}
 
 /**
  * How RK4 locates the disk crossing inside a step. Linear interpolation (the
@@ -197,10 +227,14 @@ RM_HD inline TraceResult<Real> trace_ray_rk4(const Real* params, const Real y0[8
       res.steps = step;
       return res;
     }
-    Real h = opt.step_fraction * r;
-    if (h < opt.min_step) h = opt.min_step;
+    const Real h = rk4_step(opt, r);
 
     const Real drift = fabs(geodesic_rhs<M>(params, y, k1)) * inv_pt2;
+    if (opt.escape_outgoing > Real(0) && r > opt.escape_outgoing && y[1] * k1[1] + y[2] * k1[2] + y[3] * k1[3] > Real(0)) {
+      res.fate = FATE_ESCAPED;
+      res.steps = step;
+      return res;
+    }
     // Traced backwards, a ray heading into a horizon piles up against it while
     // dt/dlambda diverges. Treat a diverging or non-finite dt/dlambda as captured.
     if (!(fabs(k1[0]) < Real(1.0e4))) {

@@ -230,6 +230,10 @@ __device__ rm::TraceOptions<Real> batch_options(const rm::BatchOptions& o) {
   opt.rtol = Real(o.rtol);
   opt.length_scale = Real(o.length_scale);
   opt.crossing = o.crossing;
+  opt.far_radius = Real(o.far_radius);
+  opt.far_power = Real(o.far_power);
+  opt.escape_outgoing = Real(o.escape_outgoing);
+  opt.step_cap = Real(o.step_cap);
   return opt;
 }
 
@@ -498,6 +502,45 @@ extern "C" __global__ void curve_bisect_kernel(rm::BatchOptions o, const double*
   }
   out[2 * i] = 0.5 * (a + b);
   out[2 * i + 1] = flag;
+}
+
+// Visibilities (Phase 4, step 6; src/obs.h, visibilities_cpu): for visibility j at uv[2 j ..] (wavelengths) and
+// column k < C, out[2 (j C + k) ..] = sum_s exp(-2 pi i s.k_j) (c_sk - 2 pi i (u bx_sk + v by_sk) UAS), with sample s at
+// X[2 s ..] (uas) and weights cb[3 (s C + k) ..] = (c, bx, by). One block of 256 threads per visibility. C <= 8.
+// ADDS into out: the host launches it over chunks of samples so that no block runs long (a block cannot be preempted,
+// and a block looping over millions of samples trips the Windows display watchdog, TDR, about 2 s).
+#define RM_VIS_MAXC 8
+extern "C" __global__ void visibility_kernel(const double* X, const double* cb, int n, int C, const double* uv, int J, double* out) {
+  const int j = blockIdx.x;
+  if (j >= J) return;
+  const double scale = 2 * 3.14159265358979323846 * (3.14159265358979323846 / (180.0 * 3600e6));
+  const double u = scale * uv[2 * j], v = scale * uv[2 * j + 1];
+  double acc[2 * RM_VIS_MAXC];
+  for (int k = 0; k < 2 * RM_VIS_MAXC; k++) acc[k] = 0;
+  for (int s = threadIdx.x; s < n; s += blockDim.x) {
+    double sn, cs;
+    sincos(u * X[2 * s] + v * X[2 * s + 1], &sn, &cs);
+    const double* w = cb + 3 * size_t(C) * s;
+    for (int k = 0; k < C; k++) {
+      const double c = w[3 * k], q = u * w[3 * k + 1] + v * w[3 * k + 2];
+      // (cs - i sn)(c - i q)
+      acc[2 * k] += cs * c - sn * q;
+      acc[2 * k + 1] -= sn * c + cs * q;
+    }
+  }
+  __shared__ double red[8][2 * RM_VIS_MAXC];  // one row per warp (256 threads)
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  for (int k = 0; k < 2 * C; k++) {
+    double x = acc[k];
+    for (int off = 16; off > 0; off >>= 1) x += __shfl_down_sync(0xffffffffu, x, off);
+    if (lane == 0) red[warp][k] = x;
+  }
+  __syncthreads();
+  if (threadIdx.x < 2 * C) {
+    double x = 0;
+    for (int w = 0; w < int(blockDim.x >> 5); w++) x += red[w][threadIdx.x];
+    out[2 * size_t(j) * C + threadIdx.x] += x;
+  }
 }
 #endif
 

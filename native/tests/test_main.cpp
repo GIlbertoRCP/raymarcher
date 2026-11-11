@@ -51,6 +51,8 @@ static std::string read_file(const std::string& path) {
 // |a - b| <= tol * max(1, |b|)
 static bool agrees(double a, double b, double tol) { return std::fabs(a - b) <= tol * std::fmax(1.0, std::fabs(b)); }
 
+#include "test_obs.h"
+
 // --- Generated C++ vs the JS backend -----------------------------------------
 
 template <class M>
@@ -246,6 +248,43 @@ static void test_tangent_rays() {
     CHECK(st.rays >= 4, "%s: only %d comparable rays", id.c_str(), st.rays);
     CHECK(st.js < 1e-9, "%s: C++ symbolic vs JS %g", id.c_str(), st.js);
     CHECK(st.dual < 1e-10, "%s: dual vs symbolic %g", id.c_str(), st.dual);
+    if (id == "kerr") {
+      // The step 7 speed-ups (growing step beyond far_radius, early escape): the symbolic integrator's hand-written dh
+      // against duals through rk4_step, on the same rays; radii small enough that both are active on every ray.
+      rm::TraceOptions<double> fo = fixture_options(m["options"]);
+      fo.far_radius = 4;
+      fo.far_power = 0.7;
+      fo.escape_outgoing = 6;
+      fo.step_cap = 0.03;  // reached beyond r ~ 7, so the capped branch of dh/dr is exercised too
+      constexpr int P = 7;
+      double dirs[P][rm::MAX_THETA];
+      identity_dirs<P>(dirs);
+      double worst = 0;
+      int n = 0, fewer = 0, total = 0;
+      for (const rm::json::Value& ray : m["rays"].a) {
+        const std::vector<double> theta = ray["theta"].numbers();
+        double y0[8], S0[8 * P];
+        rm::TangentResult<double, P> sym;
+        bool ok = false;
+        rm::tangent_ray_symbolic<rm::kerr::Metric, double, P>(theta.data(), dirs, fo, y0, S0, sym, ok);
+        const rm::TraceResult<rm::Dual<double, P>> dual = rm::tangent_ray_dual<rm::kerr::Metric, double, P>(theta.data(), dirs, fo, ok);
+        CHECK(dual.fate == sym.fate && dual.steps == sym.steps, "far options: dual fate/steps %d/%d vs symbolic %d/%d", dual.fate,
+              dual.steps, sym.fate, sym.steps);
+        fewer += sym.steps < int(ray["steps"].num());
+        total++;
+        if (sym.fate == rm::FATE_CAPTURED) continue;
+        double dS[8 * P];
+        for (int i = 0; i < 8; i++)
+          for (int d = 0; d < P; d++) dS[8 * d + i] = dual.y[i].d[d];
+        worst = std::fmax(worst, tangent_difference<P>(dS, sym.S));
+        n++;
+      }
+      std::printf("    kerr with the step 7 speed-ups (step x (r/4)^0.7, escape outgoing beyond 6, cap 0.03 r): %d of %d rays take fewer "
+                  "steps; dual vs symbolic on the %d not captured %.2e (tolerance 1e-10)\n",
+                  fewer, total, n, worst);
+      CHECK(n >= 4 && fewer >= 4, "far options: %d comparable rays, %d with fewer steps", n, fewer);
+      CHECK(worst < 1e-10, "far options: dual vs symbolic %g", worst);
+    }
   }
 }
 
@@ -582,6 +621,13 @@ int main() {
       {"exact_deflection_matches_series", test_exact_deflection_matches_series},
       {"rk4_converges_at_fourth_order", test_rk4_converges_at_fourth_order},
       {"rk45_meets_tolerance", test_rk45_meets_tolerance},
+      {"obs_time_and_eht2017_sites", obs_test::test_time_and_sites},
+      {"obs_uv_geometry", obs_test::test_uv_geometry},
+      {"obs_linear_observables_vs_analytic", obs_test::test_linear_observables},
+      {"obs_closures_gains_covariance", obs_test::test_closures},
+      {"obs_loss_gradients", obs_test::test_loss_gradients},
+      {"obs_fourier_table", obs_test::test_fourier_table},
+      {"obs_emulator", obs_test::test_emulator},
       {"camera_frame_orthonormal", [] {
          const double s[1] = {1}, k[2] = {1, 0.9}, m[1] = {1};
          check_camera_frame<rm::schwarzschild::Metric>("schwarzschild", s);

@@ -47,3 +47,8 @@ native/build-*/
 
 # Validation renders (large; summaries live in validation/results/)
 validation/out/
+
+# Python inference environment (Phase 4 step 7; pinned in inference/requirements.txt)
+inference/.venv/
+__pycache__/
+.pytest_cache/

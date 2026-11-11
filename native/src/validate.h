@@ -23,6 +23,25 @@ int run_image_gradients(NvrtcTracer& tracer, const std::vector<CatalogEntry>& ca
 int run_gate1(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const SystemStrings& sys, const std::string& out_path);
 /** Gate-1 diagnosis: dense dual Jacobian vs per-sample FD at several h, smooth vs branch-changing samples (raymarcher --gate1-diag). */
 int run_gate1_diag(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog);
+/** Phase 4 step 6: interferometric observables and data-domain loss gradients (raymarcher --observables [--out f]). */
+int run_observables(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const SystemStrings& sys, const std::string& out_path);
+/** Phase 4 step 6: forward-model MAP bias with a systematic budget, vs the method's sample count (--observables-bias). */
+/** Phase 4 step 7: the (a, i) emulator on a patch vs the direct method (--emulator-check). */
+int run_emulator_check(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const SystemStrings& sys, const std::string& out_path);
+/** Phase 4 step 7: the method's jitter noise vs base size (--sample-budget). */
+int run_sample_budget(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog);
+/** Phase 4 step 7: emulator node spacing in each direction (--emulator-spacing [--out dir]). */
+int run_emulator_spacing(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& save_dir);
+/** Phase 4 step 7: Hermite interpolation of the method's visibilities in (a, i) vs direct runs (--emulator-probe). */
+int run_emulator_probe(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog);
+/** Phase 4 step 7: the gradient method with the production tracer vs gate 1's (--method-speed). */
+int run_method_speed(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const SystemStrings& sys, const std::string& out_path);
+/** Phase 4 step 7: RK4 tracer speed-ups vs a half-step reference (--tracer-speed). */
+int run_tracer_speed(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const SystemStrings& sys, const std::string& out_path);
+/** Phase 4 step 7: steps per ray, warp efficiency and render time on gate 1's 512^2 base (--profile-rays). */
+int run_profile_rays(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog);
+int run_observables_bias(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const SystemStrings& sys,
+                         const std::string& out_path);
 
 /** Phase 4: plain vs symbolic-tangent vs dual-number batch kernels on Kerr (raymarcher --bench-tangents [--out f]). */
 int run_tangent_benchmark(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const SystemStrings& sys,

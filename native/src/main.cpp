@@ -10,6 +10,11 @@
 //   raymarcher --bench-tangents [--out f]  plain vs symbolic vs dual tangent kernels (Phase 4)
 //   raymarcher --image-gradients [--out f] flux-gradient measurement for the forward model (Phase 4)
 //   raymarcher --gate1 [--out f]           Phase 4 gate 1: image-loss gradient vs supersampled FD
+//   raymarcher --observables [--out f]     Phase 4 step 6: interferometric data products and their gradients
+//   raymarcher --tracer-speed [--out f]    Phase 4 step 7: RK4 speed-ups vs a half-step reference
+//   raymarcher --method-speed [--out f]    Phase 4 step 7: the gradient method, production tracer vs gate 1's
+//   raymarcher --profile-rays              Phase 4 step 7: steps per ray and render times
+//   raymarcher --observables-bias [--out f] Phase 4 step 6: forward-model MAP bias with a systematic budget, vs sample count
 //   raymarcher --snapshot <id> <png>   render one frame headless (--size W H, --fp64,
 //                                      --sky stars|grid|none, --no-disk, --radius/--yaw/--pitch)
 //   raymarcher --capture <s> <png>     viewer: save the window (render + panel) after s seconds and exit
@@ -934,8 +939,13 @@ int run_viewer(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, Se
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // progress of long validation runs shows up as it happens
   Settings s;
-  bool benchmark = false, validate = false, bench_tangents = false, image_gradients = false, gate1 = false, gate1_diag = false;
+  bool benchmark = false, validate = false, bench_tangents = false, image_gradients = false, gate1 = false, gate1_diag = false, observables = false,
+       observables_bias = false, profile_rays = false, tracer_speed = false,
+       method_speed = false, emulator_probe = false,
+       emulator_check = false, sample_budget = false,
+       emulator_spacing = false;
   std::string bench_out = "benchmark_report.json";
   std::string render_scene;
   bool out_given = false;
@@ -952,6 +962,15 @@ int main(int argc, char** argv) {
     else if (a == "--image-gradients") image_gradients = true;
     else if (a == "--gate1") gate1 = true;
     else if (a == "--gate1-diag") gate1_diag = true;
+    else if (a == "--observables") observables = true;
+    else if (a == "--observables-bias") observables_bias = true;
+    else if (a == "--profile-rays") profile_rays = true;
+    else if (a == "--tracer-speed") tracer_speed = true;
+    else if (a == "--method-speed") method_speed = true;
+    else if (a == "--emulator-probe") emulator_probe = true;
+    else if (a == "--emulator-check") emulator_check = true;
+    else if (a == "--sample-budget") sample_budget = true;
+    else if (a == "--emulator-spacing") emulator_spacing = true;
     else if (a == "--out" && next()) {
       bench_out = argv[++i];
       out_given = true;
@@ -1015,10 +1034,20 @@ int main(int argc, char** argv) {
 
     if (benchmark) return run_benchmark(tracer, catalog, s, bench_out);
     if (gate1_diag) return run_gate1_diag(tracer, catalog);
-    if (validate || bench_tangents || image_gradients || gate1) {
+    if (profile_rays) return run_profile_rays(tracer, catalog);
+    if (emulator_probe) return run_emulator_probe(tracer, catalog);
+    if (sample_budget) return run_sample_budget(tracer, catalog);
+    if (emulator_spacing) return run_emulator_spacing(tracer, catalog, out_given ? bench_out : ".");
+    if (validate || bench_tangents || image_gradients || gate1 || observables || observables_bias || tracer_speed || method_speed || emulator_check) {
       const SystemInfo info = system_info(tracer);
       const SystemStrings strings{info.gpu, info.arch, info.driver, cuda_version(info.cuda_driver),
                                   std::to_string(info.nvrtc_major) + "." + std::to_string(info.nvrtc_minor)};
+      if (emulator_check) return run_emulator_check(tracer, catalog, strings, out_given ? bench_out : "validation/results/emulator.json");
+      if (method_speed) return run_method_speed(tracer, catalog, strings, out_given ? bench_out : "validation/results/method-speed.json");
+      if (tracer_speed) return run_tracer_speed(tracer, catalog, strings, out_given ? bench_out : "validation/results/tracer-speed.json");
+      if (observables_bias)
+        return run_observables_bias(tracer, catalog, strings, out_given ? bench_out : "validation/results/observables-bias.json");
+      if (observables) return run_observables(tracer, catalog, strings, out_given ? bench_out : "validation/results/observables.json");
       if (gate1) return run_gate1(tracer, catalog, strings, out_given ? bench_out : "validation/results/image-gradient-gate.json");
       if (image_gradients)
         return run_image_gradients(tracer, catalog, strings, out_given ? bench_out : "validation/results/image-gradients.json");

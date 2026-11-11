@@ -254,6 +254,266 @@ All 16 are within the 1% tolerance, so **gate 1 passes**. The largest error is 0
 - **No `--image-gradients` re-run** to show the Hermite crossing removed the crossing-step term. Gate 1 uses Hermite and passes, but the step-4 table still shows the linear crossing.
 - **No WGSL path** (step 11).
 
+## Step 6 results (2026-11-10): observation model; the Jacobian passes, the forward-model bias does not at thermal-only SNR
+
+Code (all in `native/`):
+- `src/obs.h` (header-only, CPU): linear observables, beam image, visibilities, EHT 2017 stations, Earth-rotation (u, v) tracks, thermal noise, station gains, minimal closure sets and their covariance, and the four losses with gradients and the Gauss–Newton matrix;
+- `visibility_kernel` in `kernels/tracer.cu` (fp64, chunked launches);
+- `method_sky` (gate 1's method, now shared) and `run_observables` in `src/validate.cpp`;
+- unit tests in `tests/test_obs.h`;
+- the CLI flag `raymarcher --observables`.
+
+Result: `validation/results/observables.json`.
+
+**The forward model is linear in the sky.** Every observable is y_k = Σ_s [c_sk K(X_s) + b_sk · ∇K(X_s)] over the method's samples, where X_s is the sample's sky position in µas and K the kernel. K is a Gaussian beam for images and exp(−2πi(uX + vY)) for visibilities. The columns are the value, the traced parameters (spin, inclination, with the ring flow's I ∇·V and the edge term) and the geometric ones (θ_g, PA, exact). So one pass gives the values and all four derivatives.
+
+**Unit tests** (`raymarcher_tests`, 22,238 checks, 0 failed):
+
+| Test | Result | Tolerance |
+| --- | --- | --- |
+| Julian date and GMST vs the Meeus examples | JD exact, GMST < 1 ms | JD 1e-9 d, GMST 1 ms |
+| EHT 2017 station positions (ehtim array file) vs published site latitude, longitude, height | 0.0005°, 26 m | 0.05°, 200 m |
+| (u, v, w) is a rotation of the baseline | < 1e-12 | 1e-12 |
+| Transit elevation vs 90° − \|φ − δ\| | < 1e-10 | 1e-10 |
+| Gaussian sky: visibilities vs the analytic transform | 4.2e-12 | 1e-6 |
+| Traced column vs analytic (with and without a test flow) | 1.4e-11 | 1e-6 |
+| θ_g and PA columns vs analytic | 6.1e-11, 2.2e-10 | 1e-6 |
+| Beam image: traced column, flow vs fixed samples; θ_g and PA vs FD (9σ cut) | 6.3e-15; 3.1e-9, 6.7e-9 | 1e-8; 1e-6 |
+| Edge term on a uniform disk vs the analytic 2πr J₀ term | 1.2e-15 | 1e-6 |
+| Closure phases and log closure amplitudes invariant under random station gains | 1.2e-15 | 1e-10 |
+| χ² of two different minimal closure sets | equal (250.904695, 213.210062) | 1e-8 relative |
+| Closure counts vs the loop-space dimension, including incomplete scans | 341 ≤ 344, 275 = 275 | exact bound |
+| Closure covariance vs Monte Carlo (SNR 100, 20,000 draws) | 2.0%, 2.5% | 4% |
+| Loss gradients (all four products) along θ_g and PA vs FD | ≤ 2e-8 | 1e-5 |
+| Gauss–Newton matrix vs the Hessian at zero residual (all four products) | ≤ 5.7e-10 | 1e-5 |
+
+**Coverage** (all labelled modelling choices):
+- **Stations:** EHT 2017 (ALMA, APEX, JCMT, LMT, PV, SMA, SMT, SPT), positions from the ehtim array file. SEFDs are illustrative (90–6000 Jy), not the 2017 values.
+- **Source:** M87 at J2000, no precession or nutation.
+- **Track:** an idealised 24 h on 2017 Apr 11, 10 min cadence, 300 s scans, elevation ≥ 10°, 228.1 GHz, 2 GHz bandwidth, η_Q = 0.88. The real 2017 schedule had gaps and fewer scans.
+- **Result:** 837 visibilities in 98 scans, longest projected baseline 8.30 Gλ. SPT never sees M87 above 10°.
+- **Closures:** minimal independent sets, chosen greedily by a rank test: 508 closure phases and 427 log closure amplitudes. Covariance: full, linearised at the data.
+- **Test data:** 0.6 Jy total flux, PA convention east of north, visibilities with SNR < 3 dropped, no noise added.
+
+**Engineering findings.**
+- **Windows GPU watchdog:** the first visibility kernel ran one block per visibility over 836k samples. Each block looped for seconds, and Windows reset the GPU (process exit 4, nvlddmkm event 153). The kernel now accumulates over 65,536-sample chunks, one launch each. The TDR setting itself is unchanged.
+- **Beam truncation:** a Gaussian beam cut at 5σ has a θ_g derivative term of 2e-4 relative from the moving cut. The tests use 9σ. Gate 1's 5σ cut is well below its 1% tolerance.
+- **The SNR cut can remove baselines inside a scan,** so a 4-cycle can lose its first pairing. Closure sets now try all three pairings of each quadrangle.
+
+**Data-domain gradients on the GPU.** Same scenes, method and truth as gate 1, with the visibility losses in place of the image loss. Run 2 checked every loss gradient against the 1% tolerance and failed 6 of 32 (log in the session scratchpad):
+
+| Scene | Total error vs 2048² truth, worst over parameters | Failures |
+| --- | --- | --- |
+| a = 0.94, i = 60° | ≤ 0.34% for visibilities, amplitudes, log closure amplitudes; 1.2% for closure phases | closure phases d/dθ_g (1.2%) |
+| a = 0.5, i = 30° | 0.4–6.3% | closure phases d/di (95%, truth −55 against loss gradients of 10³), d/dθ_g (6.3%); log closure amplitudes d/da (4.2%), d/di (2.5%), d/dθ_g (2.4%) |
+
+**Why run 2 failed: forward-model error, not the gradient.**
+- **θ_g and PA isolate it.** Their columns are exact, and on the 2048² samples they match FD to ≤ 5e-7. Yet the method's θ_g gradient is off by up to 6.3%, the same with or without the flow. So that error is the difference between two quadratures of the forward model: the method's 512² samples (plus refinement) vs 2048².
+- **That difference is small in σ.** The method's visibilities are 0.03σ rms from the 2048² ones.
+- **It shows up as a large relative error** when the residuals are near noise level or the derivative nearly cancels. Scene 2's losses are 250× smaller than scene 1's, with closure-phase residuals of 0.86σ rms. A 0.03σ model error is a few % of that.
+- **The same separation was used in gate 1's run 2** ("Jacobian with dense residuals").
+
+**Run 3 gates the two errors separately** (the total error is still reported, marked non-gating):
+1. **Jacobian:** the method's derivative columns, with each 2048² jitter set's own values in the value column, against that set's FD truth. Normalised by the Cauchy–Schwarz bound √(2 L F_kk) on |∂L/∂θ_k|, so that a nearly cancelling derivative does not divide by ~0. Tolerance 1%; standard error over the two sets ≤ 0.3%.
+2. **Forward model, as a posterior bias:** noiseless data equal to the 2048² sky at θ₀. The maximum of the method's loss is θ₀ − F⁻¹g, with F the full Gauss–Newton matrix; reported per parameter in posterior σ, √(F⁻¹)_kk. Tolerance 0.1σ: half the mean bias that gate 2's SBC with 200 datasets resolves at 3σ (3/√200 ≈ 0.21σ). The 2048² floor is reported alongside (set 2's values as the model against set 1's data).
+These criteria were set after run 2 failed. Run 2's numbers stay in the JSON and above.
+
+**Run 3** (2026-11-10): 116 gating metrics, 10 failed, all of them MAP-bias metrics. The non-gating total errors reproduce run 2.
+
+**1. Jacobian: all 32 pass.**
+- **Error:** worst 0.24% of √(2 L F_kk), for closure phases d/di at a = 0.94. Everything else is ≤ 0.21%.
+- **Standard error:** ≤ 0.10%.
+- **Relative to the truth:** ≤ 1.06%, except closure phases d/di at a = 0.5 (4.7%), where the truth is −55 against loss gradients of 10³.
+- **Conclusion:** the gradient method (ring flow, edge term, linear observables, closure gradients) is right in the data domain.
+
+**2. Forward-model MAP bias: 22 of 32 within 0.1σ, 10 not.**
+
+| Scene | Loss | Parameter | Bias (σ) | 2048² floor (σ) |
+| --- | --- | --- | --- | --- |
+| a = 0.94, i = 60° | complex visibilities | spin | +0.30 | +0.40 |
+| a = 0.94, i = 60° | complex visibilities | θ_g | +0.27 | +0.35 |
+| a = 0.94, i = 60° | closure phases | inclination | −0.11 | −0.06 |
+| a = 0.94, i = 60° | closure phases | PA | +0.12 | +0.04 |
+| a = 0.5, i = 30° | complex visibilities | PA | +0.16 | +0.07 |
+| a = 0.5, i = 30° | amplitudes | inclination | −0.14 | −0.05 |
+| a = 0.5, i = 30° | closure phases | spin | +0.17 | +0.02 |
+| a = 0.5, i = 30° | closure phases | inclination | −0.11 | −0.00 |
+| a = 0.5, i = 30° | log closure amplitudes | spin | −0.21 | −0.04 |
+| a = 0.5, i = 30° | log closure amplitudes | inclination | +0.11 | +0.03 |
+
+The other 22 are within ±0.10σ; log closure amplitudes at a = 0.94 are within ±0.04σ.
+
+**What this means.**
+- **The test data are thermal-noise only,** with no systematic error budget, so the posteriors are far narrower than in EHT analyses. The bias in σ is F⁻¹Jᵀ Σ⁻¹ δV / σ_post, and σ_post ∝ σ_thermal, so it scales linearly with SNR when *every* σ is scaled. (A fractional budget f|D| does not scale every σ: see the bias sweep below, which shows this prediction was wrong for that noise model.)
+- **For complex visibilities at a = 0.94 the test cannot resolve 0.1σ.** The 2048² reference against a second 2048² jitter set is itself 0.35–0.40σ apart. So the 4.2 M-sample quadrature is not accurate enough for that loss at this SNR either. Those two rows are inconclusive rather than failed.
+- **Where the floor is small** (closures at a = 0.5: floor ≤ 0.04σ), the method's own bias of 0.11–0.21σ is real. It comes from the 512² + refinement quadrature, 0.03σ rms in the visibilities.
+- **Step 7 wants far fewer samples per gradient,** which makes this worse. Jittered quadrature error falls like N^(−1/2) at best.
+- **So the sample budget has to be set together with the noise model,** not from the gradient error alone.
+
+**Timing** (RTX 3070, driver 617.42, NVRTC 13.3, fp64). The method sky takes 276–277 s per scene in run 2 and 327 s in run 3. The visibility kernel takes 305–330 ms (run 2) and 404–405 ms (run 3) for 0.84–0.95 M samples × 824–837 visibilities × 5 columns. Run 3 shared the GPU with background load, which wasn't measured. GPU vs CPU visibilities: ≤ 1.5e-14; obs.h beam image vs gate 1's assemble: ≤ 7.3e-14.
+
+**Bias sweep with a systematic budget** (`raymarcher --observables-bias`, `validation/results/observables-bias.json`, 2026-11-10). Its gate fails.
+
+*Setup:*
+- **Noise:** σ² = σ_th² + (f|D|)², evaluated at the data, with f = 0, 1% and 2% (a modelling choice; f = 1% gates).
+- **Methods:** base 128², 256² and 512² with refinement, two base jitter sets each.
+- **Data and bias:** as run 3 (noiseless 2048² data at θ₀, full Gauss–Newton matrix).
+- **Gate, fixed before the run:** at f = 1%, the 512² method on both jitter sets within 0.1σ, and the 2048² floor within 0.1σ.
+
+*Result: 96 gating metrics, 21 failed, worst 0.36σ.* Worst |bias| over the four parameters, in posterior σ:
+
+| Scene | Loss | 128² (sets 1 / 2) | 256² | 512² | 512², f = 1% | 2048² floor, f = 1% |
+| --- | --- | --- | --- | --- | --- | --- |
+| a = 0.94 | complex visibilities | 7.2 / 2.1 | 1.7 / 2.5 | 0.30 / 1.20 | 0.11 / 0.36 | 0.14 |
+| a = 0.94 | amplitudes | 4.9 / 2.6 | 1.1 / 0.30 | 0.10 / 0.37 | 0.04 / 0.19 | 0.09 |
+| a = 0.94 | closure phases | 0.66 / 1.7 | 0.67 / 1.15 | 0.12 / 0.09 | 0.07 / 0.06 | 0.03 |
+| a = 0.94 | log closure amplitudes | 1.06 / 0.64 | 0.64 / 0.18 | 0.04 / 0.08 | 0.02 / 0.04 | 0.02 |
+| a = 0.5 | complex visibilities | 5.8 / 2.1 | 0.98 / 0.79 | 0.16 / 0.39 | 0.05 / 0.29 | 0.05 |
+| a = 0.5 | amplitudes | 3.4 / 1.8 | 1.07 / 0.68 | 0.14 / 0.17 | 0.13 / 0.15 | 0.06 |
+| a = 0.5 | closure phases | 1.4 / 1.5 | 0.56 / 0.16 | 0.17 / 0.13 | 0.17 / 0.13 | 0.02 |
+| a = 0.5 | log closure amplitudes | 1.07 / 1.09 | 0.46 / 0.53 | 0.21 / 0.15 | 0.21 / 0.14 | 0.04 |
+
+Each pair is base jitter sets 1 / 2. The 128², 256² and 512² columns use f = 0.
+
+*What it shows:*
+- **The systematic budget helps where |D| is large and barely at all for closures.** Closures are carried by long baselines, where |D| is small and f|D| ≪ σ_th. At a = 0.5 the closure-phase posterior widths change by only 4–7% at f = 1%, and the closure biases stay at 0.13–0.21σ. My earlier prediction (a 3× wider noise model fixes every row) assumed every σ scales and was wrong for this noise model.
+- **The bias is a random variable of the sample layout,** with a spread as large as its size. At 512², the two jitter sets give 0.30σ and 1.20σ (a = 0.94, complex visibilities, f = 0). One realisation per test cannot certify it.
+- **It is coherent:**
+  - rms per visibility is 0.025–0.08 thermal σ at 512², yet the parameter bias reaches 0.3–1.2σ, about 10× what an incoherent error of that size would give.
+  - The quadrature error looks like a change of the ring's size, flux or position, which is what the parameters measure.
+- **It falls roughly as N^(−0.65):** rms vs 2048² is 0.24–0.46σ at 128², 0.09–0.14σ at 256², and 0.025–0.08σ at 512².
+- **The reference is not good enough either:** the 2048² floor exceeds 0.1σ for complex visibilities at a = 0.94 even at f = 1%.
+
+**Cost per gradient** (RTX 3070, fp64; parts of the method; per scene, 2026-11-10; background GPU load not measured):
+
+| Base | Samples | Total | Critical curve | Base render | Refinement | Edge term | Visibility kernel |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 128² | 0.16–0.18 M | 116–122 s | 38–44 s | 4 s | 23–25 s | 49–50 s | 36–39 ms |
+| 256² | 0.41–0.47 M | 150–156 s | 38–44 s | 10–11 s | 50–59 s | 47–50 s | 99–109 ms |
+| 512² | 1.20–1.34 M | 264–280 s | 38–42 s | 37–43 s | 132–156 s | 47–50 s | 310–335 ms |
+
+- **Rays with 4 tangents run at about 6–7 thousand per second** (262,144 in 37–43 s; 0.95–1.10 M refined samples in 132–156 s). The camera is at 1000 M, the RK4 step fraction is 0.01 and everything is fp64.
+- **The critical curve (10 × 1440 bisections of 52 traces) and the edge term (a 2048 × 1024 grid plus 5 bisection sets) cost about 90 s whatever the base.** About 20 s of the curve is the 1e-3 velocity check, which a production path can drop.
+- **At 4.5 min per gradient,** NUTS with thousands of gradients per chain is not feasible. Making the forward model both much cheaper and much more accurate is the precondition for step 7.
+
+**Labelled choices** (beyond the coverage above):
+- **Test choices:** the 0.1σ bias tolerance, the 1% Jacobian tolerance on the Cauchy–Schwarz scale, the data offsets, SNR cut 3.
+- **Modelling choice:** thermal noise only.
+
+**Not done in step 6.**
+- **The critical curve's cost** was not timed on its own. Moved to step 7, which needs a per-gradient cost breakdown anyway.
+- **No sample-count sweep** of the bias. Step 7 needs it once the noise model is chosen.
+- **No image-domain χ² on the GPU** beyond gate 1's. The obs.h beam image matches gate 1's assemble to 7.3e-14, so gate 1 stands for it.
+
+## Step 7 progress (2026-11-10): tracer speed-ups, 5× per gradient
+
+Step 7 needs gradients far cheaper than step 6's 4.5 min, so it starts with the tracer.
+
+Code:
+- `rm::TraceOptions` gains `far_radius`, `far_power`, `step_cap`, `escape_outgoing` (all off by default) and `rm::rk4_step` (with dh/dr for the symbolic tangents), in `src/rm/geodesic.h`, `src/rm/tangent.h` and `src/rm/frame.h`;
+- `fast_scene_options` and `MethodConfig` (production tracer, no 1e-3 velocity check, narrow curve brackets) in `src/validate.cpp`;
+- the CLI flags `--profile-rays`, `--tracer-speed` and `--method-speed`.
+
+Results: `validation/results/tracer-speed.json`, `validation/results/method-speed.json`. Gate 1 and step 6 still use `scene_options`, so their results reproduce.
+
+**Profile** (`--profile-rays`, 512² base, a = 0.94 / 0.5):
+- **Steps:** 768 / 658 per ray on average. About 300 are spent between 1000 M and 50 M inbound, and escaped rays (58% / 37%) spend about 300 more outbound. Warp efficiency is 0.97 / 0.94.
+- **Time:** plain fp64 4.2 / 3.7 s, plain fp32 0.21 / 0.06 s, fp64 with 4 tangents 54 / 44 s.
+
+**Speed-ups:**
+- **Early escape:** a ray moving outwards beyond 50 M is escaped. This is exact: the disk ends at 20 M, and escaped rays carry no light.
+- **Step law:** the RK4 step is 0.015 r inside 10 M, then 0.015 r (r/10), capped at r/2.
+- **Unit test:** duals vs the symbolic integrator with all of them active (Kerr fixture rays): 1.7e-14 (tolerance 1e-10).
+
+**Tracer accuracy** (`--tracer-speed`, 512² base with tangents, fp64). The reference is step 0.005 without speed-ups (RK4 error ∝ h⁴). Gate, production setting only: visibilities ≤ 0.003 thermal σ (a tenth of the 512² method's quadrature error), spin and inclination columns ≤ 1e-4 relative rms.
+
+| Setting | Time a = 0.94 / 0.5 | Steps per ray | Branch flips | Visibilities (thermal σ) | Worst column |
+| --- | --- | --- | --- | --- | --- |
+| current: 0.01 | 51.8 / 45.0 s | 768 / 658 | — | 1.5e-6 / 1.6e-7 | 5.7e-6 |
+| 0.01, early escape | 41.3 / 34.8 s | 589 / 545 | 0 | unchanged | unchanged |
+| 0.01, (r/20)¹, escape | 17.9 / 15.5 s | 260 / 224 | 0 | 1.5e-6 / 3.0e-7 | 5.7e-6 |
+| **production: 0.015, (r/10)¹, cap r/2, escape** | **6.9 / 6.1 s (7.5×)** | **99 / 86** | **0** | **8.2e-6 / 2.0e-5** | **3.1e-5 (pass)** |
+| 0.02, (r/10)¹, cap, escape | 5.1 / 4.5 s | 74 / 64 | 0 | 3.3e-5 / 1.1e-4 | 9.9e-5 (no margin) |
+| 0.03, (r/10)¹, cap, escape | 3.5 / 3.1 s | 50 / 43 | 0 / 1 | 1.5e-4 / 3.8e-4 | 5.0e-4 (fails) |
+| 0.02, (r/10)², cap, escape | 2.9 / 2.5 s | 41 / 35 | 18 / 15 | 1.1e-2 / 3.1e-2 | fails |
+
+- **Where the limit comes from:** the near-hole step. The far-field laws alone leave the error at the current tracer's own level.
+- **Settings tried along the way, also at the current tracer's error:** (r/20)^0.5 and (r/50)¹.
+- **The step-0.02 sweep was gated on every setting,** so it reported failure for exploratory settings; the check now gates only production.
+
+**The whole gradient** (`--method-speed`): method_sky on the same 512² base, slow (gate 1 / step 6) against fast (production tracer, no 1e-3 velocity check, perturbed curves bisected within ρ₀ ± 0.01 M, 43 halvings). Gate: visibilities ≤ 0.003 thermal σ, traced columns ≤ 1e-3, f = 1% MAP bias within 0.02σ of the slow method's. **Passed.**
+
+| Scene | Slow | Fast | Visibilities | Columns | Largest MAP-bias change |
+| --- | --- | --- | --- | --- | --- |
+| a = 0.94, i = 60° | 354 s (curve 102, base 50, refinement 151, edge 52) | 64 s (13, 6, 31, 13) | 7.1e-4σ | 9.1e-5 | 0.003σ |
+| a = 0.5, i = 30° | 320 s (42, 43, 180, 54) | 66 s (11, 6, 35, 14) | 2.1e-5σ | 1.9e-7 | < 0.001σ |
+
+- **The speed-up is 5×,** about 4.9× after allowing for the background load. The slow scene-1 curve took 102 s, against 42 s in scene 2.
+- **The critical curve moves by ≤ 1.2e-6 M** (reported; it only sets the flow, so it changes the variance, not the gradient).
+
+**Where this leaves step 7.**
+- **Time per gradient:** about 65 s at 512², of which refinement is 31–35 s (about 1 M samples with tangents at about 44k rays/s), edge 13–14 s, curve 11–13 s and base 6 s.
+- **NUTS needs about 10⁴ gradients per posterior,** so about a week per posterior at this cost. Another 100× has to come from structure, not tuning.
+- **Spin and inclination are the only traced parameters.** θ_g and PA are exact linear transforms of the samples, applied after the trace.
+
+## Step 7 progress (2026-11-10): the (a, i) emulator, in progress, its gate not yet passed
+
+Decision: tabulate the method in (a, i) and interpolate, with θ_g and PA applied exactly.
+
+**Design** (`src/obs.h`: `KaiserBessel`, `FourierGrid`, `deconvolve`, `table_interp`, `Emulator`, `save_emulator` / `load_emulator`; GPU node builder `build_emulator` in `src/validate.cpp`).
+- **Visibilities from a transform:** V = A θ_g² f(q) with q = θ_g UAS R(PA)ᵀu, where f is the sky's transform in M units.
+- **The q table:** f is tabulated on a uniform q grid as in a type-2 NUFFT, the transform of the sky divided by ψ, the inverse transform of a Kaiser–Bessel kernel of W = 14 cells, 2× oversampled for the ±22 M sky. Off-grid q is then a 14 × 14 kernel sum. Sample weights transform as c′ = c/ψ − b·∇ψ/ψ², b′ = b/ψ.
+- **Interpolation in (a, i):** bicubic Hermite from f, f_a, f_i (the method's ring-flow columns) and f_ai (central differences of the columns).
+- **Its gradient is the exact derivative of the emulator,** so NUTS samples the emulator's own posterior consistently.
+
+**Unit tests** (`raymarcher_tests`, 22,260 checks, 0 failed):
+
+| Test | Result | Tolerance |
+| --- | --- | --- |
+| Table interpolation vs direct sums (random skies, W = 14): f, ∇_q f | 4.7e-14, 1.4e-13 | 1e-11 |
+| Same at W = 10 | 2.6e-10, 1.1e-9 | 1e-8 |
+| Emulator on an analytic Gaussian family: at a node; gradient vs FD of the emulator | 4.8e-12; 1.7e-9 | 1e-11; 1e-8 |
+| Same, between nodes 0.1 apart | 4.7e-5 | 1e-2 (reported) |
+| Fractional systematic budget: formula; loss gradients vs FD with f = 2% | exact; ≤ 8.4e-10 | 1e-14; 1e-5 |
+
+**Interpolation probe** (`--emulator-probe`, 512² nodes, 1-D Hermite vs direct runs, f = 1%):
+- **Inclination:** at 5°, 0.004–0.017σ, at about the 512² jitter noise (0.022–0.035σ).
+- **Spin:**
+  - at a = 0.5, spacing 0.08 gives 0.010σ;
+  - at a = 0.94, spacing 0.04 gives 0.14σ and 0.08 gives 0.66σ. The ISCO and the critical curve move fast as a → 1.
+- **Layout:** spin nodes go uniform in log(1 − a).
+
+**Sample budget per node** (`--sample-budget`, two base jitter sets at the same point):
+
+| Base (refinement) | Time per node | Visibilities, set 1 vs 2 | Worst MAP-bias difference |
+| --- | --- | --- | --- |
+| 512² (8 × 8) | 59–75 s | 0.019 / 0.033σ | 0.24 / 0.25σ |
+| 1024² (4 × 4) | 67–89 s | 0.005 / 0.013σ | 0.08 / 0.19σ |
+| 2048² (2 × 2) | 124–158 s | 0.002 / 0.005σ | 0.022 / 0.042σ |
+
+The step-6 biases came from jitter noise: coherent, so a 0.03σ visibility error moves the maximum by 0.25σ. 2048² nodes bring it to about 0.03σ per set.
+
+**Emulator check** (`--emulator-check`, `validation/results/emulator.json`):
+- **Setup:** a 4 × 4 patch of nodes around each scene, spin 0.25 apart in log(1 − a), inclination 5°, 2048² refined 2 × 2. The test point is in the central cell.
+- **Gate, set before the run:** visibilities ≤ 0.01σ and every MAP bias within 0.05σ of the direct method's.
+
+| Patch | Emulator vs direct | Direct vs direct (jitter sets) | Worst MAP-bias difference | Result |
+| --- | --- | --- | --- | --- |
+| a = 0.94, i = 60° | 0.013σ | 0.002σ | 0.19σ (θ_g, complex visibilities) | fail |
+| a = 0.5, i = 30° | 0.013σ | 0.003σ | 0.067σ | fail |
+
+- **What fails now is the interpolation,** about 5× the jitter noise. The inclination column carries more of it (4.3e-3 / 2.2e-3 relative, against 1.8e-3 / 1.1e-3 for spin).
+- **Run 1** (3 × 3 patch at 512², test cell on the patch edge) failed at the 512² jitter noise. Its 0.05σ bar was stricter than the direct method against itself.
+- **Evaluation:** 41–49 ms for about 800 visibilities on one CPU thread, against 65 s per direct gradient.
+
+**Next.**
+- **Find which direction needs denser nodes** (`--emulator-spacing`: the a = 0.94 patch at 2.5° in inclination, then at 0.125 in spin). The first attempt stopped at 3 of 16 nodes when the session ended (2026-11-10).
+- **Then build the full table:**
+  - densifying one direction: about 500 nodes, 19 GPU-hours;
+  - densifying both: about 39 GPU-hours;
+  - narrowing inclination to 10–60°: about 14 hours.
+- **Then the Python side** (C API, autograd bridge, L-BFGS, Laplace, NUTS, emcee).
+
 ## Open questions
 
 - ~~fp64 near the ring in the interactive path, or clipping enough for MAP?~~ Neither fp32 nor clipping is adequate near the ring (step 4 measurement); fp64 or a separate near-ring treatment there.

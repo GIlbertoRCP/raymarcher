@@ -150,17 +150,18 @@ RM_HD inline TangentResult<Real, P> trace_tangent_rk4(const Real* params, const 
       res.steps = step;
       return res;
     }
-    Real h = opt.step_fraction * r;
-    if (h < opt.min_step) {
-      h = opt.min_step;
-      for (int d = 0; d < P; ++d) dh[d] = Real(0);
-    } else {
-      for (int d = 0; d < P; ++d) dh[d] = opt.step_fraction * (y[1] * S[8 * d + 1] + y[2] * S[8 * d + 2] + y[3] * S[8 * d + 3]) / r;
-    }
+    Real dhdr;
+    const Real h = rk4_step(opt, r, &dhdr);
+    for (int d = 0; d < P; ++d) dh[d] = dhdr * (y[1] * S[8 * d + 1] + y[2] * S[8 * d + 2] + y[3] * S[8 * d + 3]) / r;
 
     tangent_rhs<M, Real, P>(params, dparams, y, S, k1, s1);
     if (!(fabs(k1[0]) < Real(1.0e4))) {
       res.fate = FATE_CAPTURED;
+      res.steps = step;
+      return res;
+    }
+    if (opt.escape_outgoing > Real(0) && r > opt.escape_outgoing && y[1] * k1[1] + y[2] * k1[2] + y[3] * k1[3] > Real(0)) {
+      res.fate = FATE_ESCAPED;
       res.steps = step;
       return res;
     }
@@ -223,6 +224,10 @@ RM_HD inline TraceOptions<Dual<Real, P>> dual_options(const TraceOptions<Real>& 
   d.rtol = o.rtol;
   d.length_scale = o.length_scale;
   d.crossing = o.crossing;
+  d.far_radius = o.far_radius;
+  d.far_power = o.far_power;
+  d.escape_outgoing = o.escape_outgoing;
+  d.step_cap = o.step_cap;
   return d;
 }
 
