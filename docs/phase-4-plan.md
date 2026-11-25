@@ -506,13 +506,238 @@ The step-6 biases came from jitter noise: coherent, so a 0.03σ visibility error
 - **Run 1** (3 × 3 patch at 512², test cell on the patch edge) failed at the 512² jitter noise. Its 0.05σ bar was stricter than the direct method against itself.
 - **Evaluation:** 41–49 ms for about 800 visibilities on one CPU thread, against 65 s per direct gradient.
 
-**Next.**
-- **Find which direction needs denser nodes** (`--emulator-spacing`: the a = 0.94 patch at 2.5° in inclination, then at 0.125 in spin). The first attempt stopped at 3 of 16 nodes when the session ended (2026-11-10).
-- **Then build the full table:**
-  - densifying one direction: about 500 nodes, 19 GPU-hours;
-  - densifying both: about 39 GPU-hours;
-  - narrowing inclination to 10–60°: about 14 hours.
-- **Then the Python side** (C API, autograd bridge, L-BFGS, Laplace, NUTS, emcee).
+**Node spacing** (`--emulator-spacing`, 2026-11-11): the a = 0.94 patch rebuilt with one direction halved, against the run-2 direct run at a = 0.9369, i = 61°.
+
+| Layout | Emulator vs direct | Worst MAP-bias difference |
+| --- | --- | --- |
+| 5°, 0.25 (run 2) | 0.013σ | 0.19σ |
+| 2.5° in inclination, 0.25 in spin | 0.0035σ | 0.047σ |
+| 5°, 0.125 in spin | 0.0074σ | 0.124σ |
+
+- Inclination carries most of the error.
+- **Caveat:** in both rebuilt layouts the test point sits a tenth of a cell from a node in the halved direction, so this run does not measure that direction's mid-cell error.
+
+**Mid-cell check** (`--emulator-midcell`, the saved 2.5° emulator, each point with its own noiseless data and direct run):
+
+| Test point (cell fraction in spin, inclination) | Emulator vs direct | Worst MAP-bias difference | Gate |
+| --- | --- | --- | --- |
+| a = 0.94, i = 60° (0.5, 0.5) | 0.0108σ | 0.130σ | fail |
+| a = 0.9369, i = 60° (0.7, 0.5) | 0.0076σ | 0.093σ | fail |
+| a = 0.9436, i = 59.375° (0.25, 0.25) | 0.0121σ | 0.145σ | fail |
+
+- **Halving the inclination spacing barely helps mid-cell:** 0.011σ at 2.5° against 0.013σ at 5°. Cubic Hermite error from smooth data would fall about 16×.
+- **Hypotheses:**
+  - the method is not smooth in i at the 0.01σ level (discrete choices such as refined cells or curve brackets switching as the ring moves);
+  - or its inclination column is not the derivative of its values.
+  The near-node agreement fits both: there the emulator and the direct run share the node's discretisation.
+**Inclination scan** (`--emulator-scan`): 13 direct runs at a = 0.94, i = 58.5°–61.5° in 0.25° steps, with the cell [58.75°, 61.25°]. Both hypotheses are ruled out for inclination:
+- **Smoothness:** a quartic least-squares fit leaves 0.0003–0.0032σ per run.
+- **The inclination column vs central differences,** weighted h/8 over the cell: 0.0004–0.0035σ.
+- **Interpolating from the end nodes, worst point in the cell:**
+  - Hermite from the traced columns: 0.0033σ (0.0029σ at the centre);
+  - Hermite from central differences: 0.0047σ;
+  - linear: 0.057σ.
+- **Each direct run vs its own "noiseless" 2048² data:** 0.002–0.010σ, jagged from run to run while the values are smooth to 0.001σ. The jitter is in the reference data (a plain stratified render, unrefined at the critical curve), not in the method.
+  - Bias differences (emulator minus direct) with the same data are, to first order, independent of it.
+  - The step-6 "MAP bias vs truth" numbers carry this data noise; to be revisited with a refined reference.
+- **So the 0.011σ mid-cell floor comes from the spin direction or the cross derivative f_ai.**
+
+**Axes check** (`--emulator-axes`, the saved 2.5° emulator where the cross term has zero weight):
+
+| Point | Interpolated | Emulator vs direct | Worst MAP-bias difference |
+| --- | --- | --- | --- |
+| a = 0.9471 (spin node), i = 60° | inclination only | 0.0044σ | 0.057σ |
+| a = 0.94, i = 58.75° (inclination node) | spin only | 0.0109σ | 0.129σ |
+| a = 0.94, i = 61.25° (inclination node) | spin only | 0.0022σ | 0.023σ |
+
+- **Spin interpolation across one spin cell is 5× worse on the 58.75° row than on the 61.25° row.** Every failing point so far lies nearer 58.75°.
+- My guess from this (a bad node or spin column on that row) was wrong; see the spin scan.
+
+**Spin scan** (`--emulator-scan-spin`, 2026-11-23): 13 direct runs every 0.025 in log(1 − a) at i = 58.75°, across the saved emulator's spin cell (a = 0.947 to 0.932). The first attempt died with exit code 4 (probably a GPU watchdog reset), and its output went with a temp-folder cleanup; the rerun completed.
+- **The columns are right:** the spin column vs central differences, weighted h/8, gives 0.0005–0.0035σ. Hermite from the columns and Hermite from central differences agree at every interior point, within 0.0005σ.
+- **The end-node Hermite reproduces the emulator's error:** 0.0095σ at the cell centre, against the emulator's 0.0109σ there. Across the cell: 0.0013, 0.0008, 0.0021, 0.0071, 0.0095, 0.0041, 0.0092, 0.0062, 0.0019σ at t = 0.1 … 0.9.
+  - Linear interpolation gives 0.18σ at the centre, against 0.057σ in inclination.
+  - Spin is about 3× harder than inclination at these spacings, in both linear and Hermite error.
+- **The direct runs carry point-to-point noise of a few thousandths of σ:**
+  - The interior errors are jagged (0.0095 at t = 0.5, 0.0041 at 0.6, 0.0092 at 0.7) rather than smooth in t.
+  - A quartic fit leaves 0.0002–0.0037σ.
+  - With one base jitter set, the ring moves relative to fixed sample positions as spin changes, so the jitter error decorrelates between runs.
+  - A single direct run is therefore not a clean reference for a 0.01σ gate.
+- **The 61.25° row's 0.0022σ was one point,** with no scan behind it. The difference between the rows is not established.
+
+**What this means.**
+- At a = 0.94, spin 0.25 in log(1 − a) leaves about 0.005–0.01σ of smooth interpolation error. Halving it should cut that part about 16×, if the h⁴ scaling holds (to be measured, not assumed).
+- The gate's reference has to average out the direct method's noise, for example two or more base jitter sets per test point. Otherwise the gate measures the reference's noise as much as the emulator's error.
+
+**Verification patch** (`--emulator-verify`, 2026-11-24):
+- **Setup:**
+  - 4 × 4 nodes around a = 0.94, i = 60°: spin 0.125 apart in log(1 − a), inclination 2.5°, 2048² refined 2 × 2, base seed 202. Built in 2260 s (141 s per node); saved to `native/build/diag/emulator-verify-125-25.bin`.
+  - Three points in the central cell, each with its own noiseless data.
+  - The reference is the mean of two direct runs (base seeds 202 and 505).
+  - Gate unchanged: visibilities ≤ 0.01σ, every MAP bias within 0.05σ of the reference's.
+
+| Test point (cell fraction in spin, inclination) | Emulator vs reference | Set 1 vs set 2 | Worst MAP-bias difference | Set 1 vs set 2, bias | Gate |
+| --- | --- | --- | --- | --- | --- |
+| a = 0.94, i = 60° (0.5, 0.5) | 0.0019σ | 0.0015σ | 0.024σ | 0.018σ | pass |
+| a = 0.9381, i = 59.375° (0.75, 0.25) | 0.0011σ | 0.0023σ | 0.014σ | 0.031σ | pass |
+| a = 0.9419, i = 60.625° (0.25, 0.75) | 0.0006σ | 0.0016σ | 0.005σ | 0.016σ | pass |
+
+- **The emulator's error is now at or below the direct method's own jitter spread.** At the cell centre it fell from 0.0108σ (spin 0.25) to 0.0019σ. That is 5.7× or more, but the noise floor stops it from being measured further, so the h⁴ scaling is neither confirmed nor refuted.
+- **Not yet shown:**
+  - other patches, in particular a = 0.5, i = 30°, which failed run 2 at 0.013σ (and spins nearer 1, which are harder);
+  - the full `--emulator-check` at this spacing.
+
+**Second verification patch** (`--emulator-verify-low`, a = 0.5, i = 30°, same spacing and gate; 2363 s, 148 s per node):
+
+| Test point | Emulator vs reference | Set 1 vs set 2 | Worst MAP-bias difference | Set 1 vs set 2, bias | Gate |
+| --- | --- | --- | --- | --- | --- |
+| a = 0.5, i = 30° (0.5, 0.5) | 0.0016σ | 0.0035σ | 0.012σ | 0.030σ | pass |
+| a = 0.4841, i = 29.375° (0.75, 0.25) | 0.0030σ | 0.0056σ | 0.016σ | 0.035σ | pass |
+| a = 0.5154, i = 30.625° (0.25, 0.75) | 0.0014σ | 0.0017σ | 0.021σ | 0.021σ | pass |
+
+- Both patches that failed run 2 now pass. The emulator is within the direct method's own jitter spread.
+- **Untested:** spins nearer 1 (a > 0.95), where the critical curve and the ISCO move fastest; low inclinations; patch edges.
+
+**Full table cost** at 141–148 s per node:
+- Spin runs from a = 0.01 to 0.99 at 0.125 in log(1 − a): 38 nodes, plus one padding node at each end for central cross derivatives, so 40.
+- The range is a modelling choice not yet fixed in this plan. a = 0 is excluded because of the ISCO kink.
+
+| Inclination range (2.5°) | Nodes | GPU time |
+| --- | --- | --- |
+| 10–60° (21 + 2 padding) | 920 | about 37 h |
+| 0–90° (37 + 2 padding) | 1560 | about 63 h |
+
+The earlier 39 h / 14 h estimates assumed a smaller node count and are superseded.
+
+**Resumable builds** (`obs::save_emulator_node` / `load_emulator_node`; `build_emulator(..., cache_dir)`):
+- **How it works:** each node's F, FA and FI tables are written to their own file as soon as they are computed. On a restart, a node is read back only if its header matches exactly (grid, node coordinates, base samples, refinement, seed). Writes go to `.tmp` and are then renamed.
+- **Unit test** `obs_emulator_node_cache`:
+  - files round-trip bit for bit;
+  - a file is refused, with the tables left untouched, when it is missing, truncated, for another node, or built with other parameters;
+  - no temporary file is left behind.
+- 22,269 checks, 0 failed.
+
+**Third verification patch** (`--emulator-verify-high`, a = 0.98, i = 20°, same spacing and gate; 2154 s, 135 s per node, all 16 nodes written to the cache):
+
+| Test point | Emulator vs reference | Set 1 vs set 2 | Worst MAP-bias difference | Set 1 vs set 2, bias | Gate |
+| --- | --- | --- | --- | --- | --- |
+| a = 0.98, i = 20° (0.5, 0.5) | 0.0008σ | 0.0016σ | 0.010σ | 0.022σ | pass |
+| a = 0.9794, i = 19.375° (0.75, 0.25) | 0.0006σ | 0.0013σ | 0.007σ | 0.017σ | pass |
+| a = 0.9806, i = 20.625° (0.25, 0.75) | 0.0009σ | 0.0015σ | 0.014σ | 0.018σ | pass |
+
+- **The emulator agrees with set 1 to 0.0001–0.0004σ,** much closer than set 1 to set 2. Its nodes use the same base jitter set (seed 202), so near this patch their jitter errors are correlated with set 1's. The comparison with the mean of the two sets is the fair one.
+- **Spacing 0.125 in log(1 − a) by 2.5° now passes at a = 0.5, 0.94 and 0.98,** at moderate to high inclination (30°, 60°, 20°).
+- **Still untested:**
+  - a > 0.98;
+  - inclinations below 20° or above 60°;
+  - cells at the table's edges, where f_ai is one-sided.
+**Full table** (`--emulator-build`, started 2026-11-24, range chosen by the user):
+- **Inclination:** 10–60° at 2.5°, plus padding nodes at 7.5° and 62.5° (23 nodes).
+- **Spin:** a = 0.01 to 0.9924, uniform at 0.125 in log(1 − a) (40 nodes; a = 0.9915 and 0.9924 are past 0.99, the last for padding). There is no padding below a = 0.01, because it would cross a = 0, where dr_ISCO/da is not finite. So the lowest spin cell (a = 0.01–0.13) has one-sided cross derivatives at its lower edge.
+- **Size:** 920 nodes at 2048² refined 2 × 2, base seed 202. About 37 GPU-hours at 135–148 s per node; about 280 MB of tables.
+- **Modelling choice, labelled:** the inclination range truncates the isotropic prior to 10–60°. This is stated wherever posteriors are shown.
+- **Untested at this spacing:**
+  - low spin, where 0.125 in log(1 − a) is Δa ≈ 0.12 near a = 0, against Δa ≈ 0.06 at the verified a = 0.5;
+  - a > 0.98;
+  - i < 20° or > 60°;
+  - the table's edge cells.
+
+  These are checked on the finished table with direct runs at random points.
+- **Running:**
+  - `native/build/diag/run-table-build.ps1` restarts the build after a crash (up to 30 attempts), and each node is cached as it finishes.
+  - It runs a private copy of the executable, so the project can be rebuilt meanwhile.
+  - Log: `native/build/diag/table-build.log`. Output: `native/build/diag/emulator-table-125-25.bin`.
+  - The first start (15:35) listed the spin nodes in decreasing order, which `Emulator` does not allow. I stopped it after one node; the build now checks the order. Restarted at 15:38.
+  - The first node took 155 s. 12 nodes were done by 16:10, at 153–165 s each. 920 nodes take about 41 h: done around 2026-11-26 08:30 if the GPU is otherwise idle.
+  - **Interrupted at 19:18 after 79 nodes** (134–325 s each, 167 s on average). The Windows System log shows, at 19:18:17–22:
+    - a user logoff;
+    - a user-mode process calling SetSuspendState;
+    - a sleep and resume;
+    - an nvlddmkm event 153 (GPU reset).
+    A logoff ends every process in the session, so the launcher died with the build; it can survive a crash but not a logoff. Found at 22:27 and restarted from the cache (79 nodes).
+  - The remaining 841 nodes take about 39 h: done around 2026-11-26 14:00 if not interrupted.
+  - **Surviving a logoff** would need the build to run outside the user session, for example as a scheduled task. That is a system setting, so it is the user's call.
+
+## Step 7 progress (2026-11-24): the Python side, in progress
+
+Written while the table builds. Everything is tested on the a = 0.94, i = 60° verification patch, so nothing waits on the full table.
+
+**C API** (`native/src/infer_capi.cpp` → `raymarcher_infer.dll`, CMake target `raymarcher_infer`):
+- **What it does:** CPU only, no CUDA. It loads a saved emulator, evaluates visibilities with their 4 Jacobian columns, builds a synthetic EHT 2017 M87 problem, and returns the loss, gradient and Gauss–Newton Fisher for any of the four data products.
+- **Errors:** no exception crosses the C boundary. Errors come back as a status plus `rm_last_error`, and the API is versioned (`rm_api_version`).
+- **Build:** /W4, no warnings.
+
+**Python package** (`inference/raymarcher_infer`):
+- `_lib.py`: ctypes binding, checking the API version.
+- `core.py`: `Emulator` and `Problem` (numpy views; noise, data replacement, loss).
+- `torch_bridge.py`: `nll(theta, problem)` as a `torch.autograd.Function`.
+- `fit.py`: the prior, multi-start L-BFGS-B MAP fits and the Laplace approximation.
+
+**Modelling choices, labelled:**
+- **Prior:**
+  - a uniform over the table's range;
+  - i isotropic (∝ sin i), truncated to the table's range;
+  - θ_g uniform on 1.5–6 µas/M, the q grid covering ≤ 6;
+  - PA uniform on the circle.
+- **The flux scale A is fixed** from the total flux at the truth (total flux assumed known).
+- **The synthetic data are the emulator's own output** at the truth: this tests the inference stack, not the forward model.
+- **Laplace** uses the Gauss–Newton Fisher plus the prior's Hessian, and ignores the prior's truncation.
+
+**PA degeneracy (found by the tests):**
+- Visibility amplitudes and log closure amplitudes are unchanged by a 180° rotation of a real sky (|V(−u)| = |V(u)|). So for them PA and PA + π fit exactly equally, and the posterior has two exact modes.
+- Complex visibilities and closure phases identify PA mod 2π.
+- `pa_period(product)` gives the identifiable period, and MAP results wrap PA to it. A test checks the degeneracy: the loss is unchanged to 1e-9 relative for amplitude products, and complex visibilities tell the two modes apart.
+
+**pytest** (`inference/tests`, 28 tests in all: 25 fast in 30 s, 3 slow in about 14 min; all pass). `test_infer.py`:
+
+| Check | Result | Tolerance |
+| --- | --- | --- |
+| Loss and gradient at the truth, noiseless (4 products) | 0, 0 | ≤ 1e-20, ≤ 1e-12 |
+| Gradient vs central differences off the truth | 9.6e-11 … 3.9e-8 relative | 1e-5 |
+| Gauss–Newton Fisher vs FD Hessian at zero residual (whitened) | 1.4e-10 … 1.9e-10 | 1e-4 |
+| Fisher symmetric, positive definite | yes | — |
+| torch bridge: value and gradient vs the C API; chain rule | bit-identical; 3 × g | exact; 1e-15 |
+| Outside the table | L = +inf, gradient NaN | — |
+| Noise: reproducible by seed; standard normal (mean, variance) | yes; within band | 4/√n; χ² 1e-4 band |
+| MAP from noiseless data (4 starts from the prior, 4 products) | ≤ 0.0032 posterior sd from the truth | 0.01 |
+| Laplace sd vs the scatter of 40 noisy MAP fits (complex visibilities) | mean z −0.009 … 0.17; var z 1.02–1.38 | mean 4/√40 = 0.63; var 0.37–2.07 (χ², 39 dof, 1e-4) |
+
+- **Speed:** one loss and gradient takes 50 ms (complex visibilities) to 100 ms (closures) on one CPU thread. A MAP fit from 4 starts takes 94–149 evaluations.
+- **The Laplace coverage band is wide at n = 40.** Variances of 1.37–1.38 for spin and θ_g are inside it, but this is no evidence that the sd is accurate to better than about 40%. SBC (gate 2) is the real test.
+
+**Samplers** (`inference/raymarcher_infer/sample.py`):
+- **NUTS:** Pyro, with a full (dense) mass matrix adapted in warm-up.
+  - **Coordinates:** unconstrained z, with a, i and θ_g through a scaled logistic map onto their prior intervals (with its log-Jacobian) and PA unchanged. Draws are wrapped to `pa_period`.
+  - **Whitening (needed):**
+    - The posterior widths differ by orders of magnitude in z: about 0.035 for spin against 0.0025 for θ_g and 0.00025 for PA. NUTS starting from an identity mass matrix ran at up to 256 leapfrog steps per draw: no result after 10 min for 350 iterations.
+    - NUTS therefore runs in w with z = z_MAP + L w, where L Lᵀ is the Laplace covariance mapped to z, and the posterior in w is near N(0, I).
+    - After this change, 2 × 350 iterations took 174 s at about 6 gradients per iteration.
+  - **Chains** run one after another in this process: the C library handles are not shared across processes.
+- **emcee:** the affine-invariant ensemble, no gradients, with walkers started from the Laplace Gaussian. Its seed goes through `random_state`, because emcee 3.1.6 takes no `seed` argument.
+- **Diagnostics:** split R-hat (BDA3) and ESS (Geyer's initial positive sequence on the chain-averaged autocorrelation).
+
+**Sampler tests** (`inference/tests/test_samplers.py`):
+
+| Check | Result | Tolerance |
+| --- | --- | --- |
+| Transform round trip; Jacobian and log-Jacobian vs FD | exact; ≤ 1e-8, ≤ 1e-6 | as stated |
+| Potential gradient vs central differences | 2.8e-8 per posterior sd | 1e-5 |
+| iid normal, 4 × 10,000: R-hat; ESS / draws | 1.000; 0.97–1.00 | 0.01; 15% |
+| AR(1), φ = 0.8: ESS | 9,007, against 8,889 expected | 15% |
+| Chains offset from each other: R-hat | > 1.5 | > 1.5 |
+| NUTS, 2 × (200 warm-up + 400), noisy complex visibilities | 271 s, 6,830 gradients, 0 divergences; R-hat 0.998–1.000; ESS 530–836; mean − MAP ≤ 0.045 sd; sd / Laplace 0.966–0.982 | 0 divergences; R-hat < 1.01; ESS ≥ 300; mean within 0.25 sd; sd within 15% |
+
+- **emcee,** 16 walkers × 700 steps (200 burn-in), same posterior:
+  - 445 s, 11,216 evaluations;
+  - mean − MAP −0.061 … 0.016 sd, sd / Laplace 0.973–0.999, ESS 231–260;
+  - pass (tolerances: mean within 0.3 sd, sd within 20%, ESS ≥ 200).
+  - Split R-hat across walkers is 1.06–1.09 and is not gated. Ensemble walkers are not independent chains, and 500 steps are only about 10 autocorrelation times. The cross-check rests on the mean, the sd and the ESS.
+- **Iid ESS tolerance:** the first version used 4 × 2,000 draws and failed on one parameter (ESS 0.74 of the draws). Geyer's rule also sums the first run of positive noise autocorrelations, of about 1/√(cn) each. Longer chains keep that inside the tolerance; the estimator is unchanged.
+- **At this SNR the posterior is close to Gaussian,** so NUTS and Laplace agree. The samplers' value shows where they do not: low SNR, closure-only data and the PA modes.
+
+**Next on the Python side:**
+- Sampling with amplitude products, whose two PA modes must be handled (wrapped mod π).
+- Then the full table instead of the patch.
 
 ## Open questions
 

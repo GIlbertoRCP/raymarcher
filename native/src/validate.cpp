@@ -2957,9 +2957,11 @@ static MethodConfig node_config(int refine) {
  * Emulator tables from the fast method at every (a, i) node, on one base jitter set (seed 202) for all nodes (so their
  * jitter errors are correlated, not independent), q grid for |q| <= qmax (cycles per M). Default 2048^2 refined 2 x 2
  * (--sample-budget: about 0.03 sigma of MAP-bias jitter noise per set at 0.6 Jy and a 1% budget).
+ * With cache_dir, each node's tables go to their own file there as soon as they are computed, and a node whose file is
+ * already there (same grid, node and build parameters) is read instead of traced, so an interrupted build resumes.
  */
 static obs::Emulator build_emulator(Gpu& gpu, const std::vector<double>& a_nodes, const std::vector<double>& i_nodes, double qmax,
-                                    int base_n = 2048, int refine = 2) {
+                                    int base_n = 2048, int refine = 2, const std::string& cache_dir = "") {
   obs::Emulator em;
   em.grid = obs::FourierGrid::covering(kSceneL, qmax);
   em.a = a_nodes;
@@ -2971,8 +2973,20 @@ static obs::Emulator build_emulator(Gpu& gpu, const std::vector<double>& a_nodes
   const std::vector<double> guv = em.grid.uv();
   const obs::Geometry unit{1, 0, 1};
   const auto t0 = std::chrono::steady_clock::now();
+  const double meta[3] = {double(base_n), double(refine), 202.0};
+  size_t cached = 0;
   for (size_t ia = 0; ia < em.a.size(); ia++)
     for (size_t ii = 0; ii < em.inc.size(); ii++) {
+      std::string node_path;
+      if (!cache_dir.empty()) {
+        char name[96];
+        std::snprintf(name, sizeof name, "/node-a%.12f-i%.12f.bin", em.a[ia], em.inc[ii]);
+        node_path = cache_dir + name;
+        if (obs::load_emulator_node(em, ia, ii, meta, node_path)) {
+          cached++;
+          continue;
+        }
+      }
       std::printf("  node a = %.4f, i = %.2f deg (%zu of %zu)\n", em.a[ia], em.inc[ii] / DEG, em.node(ia, ii) + 1, em.a.size() * em.inc.size());
       const MethodSky ms = method_sky(gpu, em.a[ia], em.inc[ii], xi, w, node_config(refine));
       const obs::LinearSamples ls =
@@ -2980,10 +2994,11 @@ static obs::Emulator build_emulator(Gpu& gpu, const std::vector<double>& a_nodes
       const std::vector<obs::cplx> T = gpu.visibilities(ls, guv);
       for (size_t j = 0; j < em.grid.size(); j++)
         for (int k = 0; k < 3; k++) em.table(ia, ii, k)[j] = T[5 * j + k];
+      if (!node_path.empty()) obs::save_emulator_node(em, ia, ii, meta, node_path);
     }
   em.cross_derivatives();
-  std::printf("  emulator: %zu nodes, %d x %d q grid, %.0f s\n", em.a.size() * em.inc.size(), em.grid.n(), em.grid.n(),
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+  std::printf("  emulator: %zu nodes (%zu read from the cache), %d x %d q grid, %.0f s\n", em.a.size() * em.inc.size(), cached, em.grid.n(),
+              em.grid.n(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
   return em;
 }
 
@@ -3311,6 +3326,368 @@ int run_emulator_spacing(NvrtcTracer& tracer, const std::vector<CatalogEntry>& c
       std::printf("    %-24s MAP bias, emulator minus direct: %+.3f %+.3f %+.3f %+.3f\n", obs::product_name(p), be[0] - bd[0], be[1] - bd[1],
                   be[2] - bd[2], be[3] - bd[3]);
     }
+  }
+  return 0;
+}
+
+int run_emulator_midcell(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& dir, bool axes) {
+  // Phase 4 step 7: --emulator-spacing put its test point a tenth of a cell from a node in the densified direction, so it
+  // did not see that direction's mid-cell error. The saved 2.5 deg / 0.25 emulator (dir/emulator-spacing-250-25.bin) is
+  // tested at the central cell's centre and two other points, each with its own noiseless 2048^2 data and a direct run
+  // (2048^2 refined 2 x 2, base seed 202). Gate as in --emulator-check: visibilities <= 0.01 sigma rms, every MAP bias
+  // within 0.05 sigma of the direct method's.
+  // With axes (--emulator-axes): points on a spin node (inclination interpolation only) and on inclination nodes (spin
+  // interpolation only), where the cross term f_ai has zero weight, to split the mid-cell error by direction.
+  Gpu gpu(tracer, catalog);
+  const obs::Emulator em = obs::load_emulator(dir + "/emulator-spacing-250-25.bin");
+  obs::TrackOptions to;
+  to.jd0 = obs::julian_date(2017, 4, 11);
+  const obs::Coverage cov_all = obs::uv_tracks(obs::eht2017(), obs::m87(), to);
+  const obs::Product products[4] = {obs::Product::Visibility, obs::Product::Amplitude, obs::Product::ClosurePhase,
+                                    obs::Product::LogClosureAmp};
+  const double x0 = std::log(1 - 0.94);
+  std::vector<double> xi_base, xi_dense;
+  double w_base, w_dense;
+  stratified(kSceneL, 2048, 1, 202u, xi_base, w_base);
+  stratified(kSceneL, 2048, 1, 101u, xi_dense, w_dense);
+  const std::vector<double> wd(xi_dense.size() / 2, w_dense);
+  struct Point {
+    double dx, i;  // log(1 - a) - x0, inclination
+    const char* where;
+  };
+  const std::vector<Point> points =
+      axes ? std::vector<Point>{{-0.125, 60 * DEG, "spin node, inclination t = 0.5"},
+                                {0, 58.75 * DEG, "spin t = 0.5, inclination node"},
+                                {0, 61.25 * DEG, "spin t = 0.5, the other inclination node"}}
+           : std::vector<Point>{{0, 60 * DEG, "cell centre (spin t = 0.5, inclination t = 0.5)"},
+                                {0.05, 60 * DEG, "spin t = 0.7, inclination t = 0.5"},
+                                {-0.0625, 59.375 * DEG, "spin t = 0.25, inclination t = 0.25"}};
+  bool all_pass = true;
+  for (const Point& P : points) {
+    const double at = 1 - std::exp(x0 + P.dx), it = P.i;
+    std::printf("test point a = %.4f, i = %.3f deg (%s):\n", at, it / DEG, P.where);
+    const std::vector<double> I_d =
+        gpu.render_samples("kerr", fast_scene_options(at), scene_theta(at, it), {}, xi_dense, kSceneTaper, false, Precision::Double).I;
+    double sum0 = 0;
+    for (double v : I_d) sum0 += v * w_dense;
+    obs::Geometry g0{3.8, 0.4, 0};
+    g0.A = 0.6 / (g0.theta_g * g0.theta_g * sum0);
+    std::vector<obs::cplx> D_all;
+    {
+      const std::vector<double> uv_all = cov_all.uv();
+      const std::vector<obs::cplx> VJ = gpu.visibilities(obs::linear_samples(g0, 0, xi_dense, wd, I_d, {}, {}), uv_all);
+      for (size_t m = 0; m < uv_all.size() / 2; m++) D_all.push_back(VJ[3 * m]);
+    }
+    obs::Coverage cov_th = cov_all;
+    cov_th.vis.clear();
+    std::vector<obs::cplx> D;
+    for (size_t m = 0; m < cov_all.vis.size(); m++)
+      if (std::abs(D_all[m]) >= 3 * cov_all.vis[m].sigma) {
+        cov_th.vis.push_back(cov_all.vis[m]);
+        D.push_back(D_all[m]);
+      }
+    const obs::Coverage cov = obs::with_systematic(cov_th, D, 0.01);
+    const obs::ClosureSets cs = obs::closure_sets(cov_th);
+    const std::vector<double> uv = cov.uv();
+    const MethodSky ms = method_sky(gpu, at, it, xi_base, w_base, node_config(2));
+    const std::vector<obs::cplx> Vd =
+        gpu.visibilities(obs::linear_samples(g0, 2, ms.xi_m, ms.w_m, ms.I_m, ms.dIf_m, ms.F_m, ms.pts, ms.coef), uv);
+    std::vector<obs::cplx> Ve;
+    if (!em.eval(at, it, g0, uv, Ve)) {
+      std::printf("  test point outside the emulator\n");
+      return 1;
+    }
+    double e_val = 0;
+    for (size_t m = 0; m < uv.size() / 2; m++) e_val += std::norm(Ve[5 * m] - Vd[5 * m]) / std::pow(cov.vis[m].sigma, 2);
+    e_val = std::sqrt(e_val / (uv.size() / 2));
+    double worst = 0;
+    std::printf("  emulator vs direct: visibilities %.4f sigma\n", e_val);
+    for (obs::Product p : products) {
+      double bd[4], be[4];
+      map_bias_sigma(p, cov, cs, Vd, D, bd);
+      map_bias_sigma(p, cov, cs, Ve, D, be);
+      for (int k = 0; k < 4; k++) worst = std::max(worst, std::abs(be[k] - bd[k]));
+      std::printf("    %-24s MAP bias, emulator minus direct: %+.3f %+.3f %+.3f %+.3f\n", obs::product_name(p), be[0] - bd[0], be[1] - bd[1],
+                  be[2] - bd[2], be[3] - bd[3]);
+    }
+    const bool pass = e_val <= 0.01 && worst <= 0.05;
+    all_pass = all_pass && pass;
+    std::printf("  worst MAP-bias difference %.3f sigma: %s\n", worst, pass ? "pass" : "FAIL");
+  }
+  std::printf("%s\n", all_pass ? "all points pass" : "some points FAIL");
+  return all_pass ? 0 : 1;
+}
+
+int run_emulator_verify(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& dir, double a0, double i0_deg) {
+  // Phase 4 step 7: the a = 0.94, i = 60 deg patch with both directions densified (spin 0.125 in log(1 - a), inclination
+  // 2.5 deg; 4 x 4 nodes, 2048^2 refined 2 x 2, base seed 202), saved to dir/emulator-verify-125-25.bin (loaded if it is
+  // already there). Tested at three points of the central cell (centre and two off-centre points), each with its own
+  // noiseless 2048^2 data, against the mean of two direct runs (base seeds 202 and 505), since a single direct run carries
+  // a few thousandths of sigma of jitter noise (--emulator-scan-spin). Gate as in --emulator-check: visibilities <= 0.01
+  // sigma rms, every MAP bias within 0.05 sigma of the reference's.
+  // The patch centre is (a0, i0_deg): --emulator-verify a = 0.94, i = 60 deg; -low a = 0.5, i = 30; -high a = 0.98, i = 20.
+  // Nodes are cached in dir/nodes-verify-125-25<tag>, so an interrupted build resumes.
+  Gpu gpu(tracer, catalog);
+  obs::TrackOptions to;
+  to.jd0 = obs::julian_date(2017, 4, 11);
+  const obs::Coverage cov_all = obs::uv_tracks(obs::eht2017(), obs::m87(), to);
+  const double qmax = 6 * obs::UAS * 1e10;
+  const obs::Product products[4] = {obs::Product::Visibility, obs::Product::Amplitude, obs::Product::ClosurePhase,
+                                    obs::Product::LogClosureAmp};
+  const double x0 = std::log(1 - a0), i0 = i0_deg * DEG, dx = 0.125, di = 2.5 * DEG;
+  const std::string tag = a0 == 0.94 ? std::string() : "-a" + std::to_string(std::lround(a0 * 100));
+  const std::string path = dir + "/emulator-verify-125-25" + tag + ".bin", cache = dir + "/nodes-verify-125-25" + tag;
+  std::filesystem::create_directories(cache);
+  obs::Emulator em;
+  if (std::ifstream(path, std::ios::binary).good()) {
+    em = obs::load_emulator(path);
+    std::printf("loaded %s\n", path.c_str());
+  } else {
+    const std::vector<double> an = {1 - std::exp(x0 + 1.5 * dx), 1 - std::exp(x0 + 0.5 * dx), 1 - std::exp(x0 - 0.5 * dx),
+                                    1 - std::exp(x0 - 1.5 * dx)};
+    const std::vector<double> in = {i0 - 1.5 * di, i0 - 0.5 * di, i0 + 0.5 * di, i0 + 1.5 * di};
+    em = build_emulator(gpu, an, in, qmax, 2048, 2, cache);
+    obs::save_emulator(em, path);
+    std::printf("saved %s\n", path.c_str());
+  }
+  std::vector<double> xi_1, xi_2, xi_dense;
+  double w_base, w_dense;
+  stratified(kSceneL, 2048, 1, 202u, xi_1, w_base);
+  stratified(kSceneL, 2048, 1, 505u, xi_2, w_base);
+  stratified(kSceneL, 2048, 1, 101u, xi_dense, w_dense);
+  const std::vector<double> wd(xi_dense.size() / 2, w_dense);
+  struct Point {
+    double x, i;  // log(1 - a) - x0, inclination
+    const char* where;
+  };
+  const Point points[3] = {{0, i0, "cell centre (spin t = 0.5, inclination t = 0.5)"},
+                           {0.25 * dx, i0 - 0.25 * di, "spin t = 0.75, inclination t = 0.25"},
+                           {-0.25 * dx, i0 + 0.25 * di, "spin t = 0.25, inclination t = 0.75"}};
+  bool all_pass = true;
+  for (const Point& P : points) {
+    const double at = 1 - std::exp(x0 + P.x), it = P.i;
+    std::printf("test point a = %.5f, i = %.3f deg (%s):\n", at, it / DEG, P.where);
+    const std::vector<double> I_d =
+        gpu.render_samples("kerr", fast_scene_options(at), scene_theta(at, it), {}, xi_dense, kSceneTaper, false, Precision::Double).I;
+    double sum0 = 0;
+    for (double v : I_d) sum0 += v * w_dense;
+    obs::Geometry g0{3.8, 0.4, 0};
+    g0.A = 0.6 / (g0.theta_g * g0.theta_g * sum0);
+    std::vector<obs::cplx> D_all;
+    {
+      const std::vector<double> uv_all = cov_all.uv();
+      const std::vector<obs::cplx> VJ = gpu.visibilities(obs::linear_samples(g0, 0, xi_dense, wd, I_d, {}, {}), uv_all);
+      for (size_t m = 0; m < uv_all.size() / 2; m++) D_all.push_back(VJ[3 * m]);
+    }
+    obs::Coverage cov_th = cov_all;
+    cov_th.vis.clear();
+    std::vector<obs::cplx> D;
+    for (size_t m = 0; m < cov_all.vis.size(); m++)
+      if (std::abs(D_all[m]) >= 3 * cov_all.vis[m].sigma) {
+        cov_th.vis.push_back(cov_all.vis[m]);
+        D.push_back(D_all[m]);
+      }
+    const obs::Coverage cov = obs::with_systematic(cov_th, D, 0.01);
+    const obs::ClosureSets cs = obs::closure_sets(cov_th);
+    const std::vector<double> uv = cov.uv();
+    const size_t M = uv.size() / 2;
+    auto direct = [&](const std::vector<double>& xi) {
+      const MethodSky ms = method_sky(gpu, at, it, xi, w_base, node_config(2));
+      return gpu.visibilities(obs::linear_samples(g0, 2, ms.xi_m, ms.w_m, ms.I_m, ms.dIf_m, ms.F_m, ms.pts, ms.coef), uv);
+    };
+    const std::vector<obs::cplx> V1 = direct(xi_1), V2 = direct(xi_2);
+    std::vector<obs::cplx> Vr(V1.size());
+    for (size_t j = 0; j < V1.size(); j++) Vr[j] = 0.5 * (V1[j] + V2[j]);
+    std::vector<obs::cplx> Ve;
+    if (!em.eval(at, it, g0, uv, Ve)) {
+      std::printf("  test point outside the emulator\n");
+      return 1;
+    }
+    auto rms = [&](const std::vector<obs::cplx>& A, const std::vector<obs::cplx>& B) {
+      double e = 0;
+      for (size_t m = 0; m < M; m++) e += std::norm(A[5 * m] - B[5 * m]) / std::pow(cov.vis[m].sigma, 2);
+      return std::sqrt(e / M);
+    };
+    const double e_val = rms(Ve, Vr);
+    std::printf("  visibilities: emulator vs mean of sets %.4f, vs set 1 %.4f, vs set 2 %.4f; set 1 vs set 2 %.4f sigma\n", e_val,
+                rms(Ve, V1), rms(Ve, V2), rms(V1, V2));
+    double worst = 0, worst_self = 0;
+    for (obs::Product p : products) {
+      double br[4], be[4], b1[4], b2[4];
+      map_bias_sigma(p, cov, cs, Vr, D, br);
+      map_bias_sigma(p, cov, cs, Ve, D, be);
+      map_bias_sigma(p, cov, cs, V1, D, b1);
+      map_bias_sigma(p, cov, cs, V2, D, b2);
+      for (int k = 0; k < 4; k++) {
+        worst = std::max(worst, std::abs(be[k] - br[k]));
+        worst_self = std::max(worst_self, std::abs(b1[k] - b2[k]));
+      }
+      std::printf("    %-24s MAP bias, emulator minus reference: %+.3f %+.3f %+.3f %+.3f | set 1 minus set 2: %+.3f %+.3f %+.3f %+.3f\n",
+                  obs::product_name(p), be[0] - br[0], be[1] - br[1], be[2] - br[2], be[3] - br[3], b1[0] - b2[0], b1[1] - b2[1],
+                  b1[2] - b2[2], b1[3] - b2[3]);
+    }
+    const bool pass = e_val <= 0.01 && worst <= 0.05;
+    all_pass = all_pass && pass;
+    std::printf("  worst MAP-bias difference %.3f sigma (sets against each other %.3f): %s\n", worst, worst_self, pass ? "pass" : "FAIL");
+  }
+  std::printf("%s\n", all_pass ? "all points pass" : "some points FAIL");
+  return all_pass ? 0 : 1;
+}
+
+int run_emulator_build(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& dir) {
+  // Phase 4 step 7: the full (a, i) emulator table at the verified spacing (--emulator-verify, -low, -high: 0.125 in
+  // log(1 - a) by 2.5 deg passes at a = 0.5, 0.94, 0.98). Range (the user's choice, 2026-11-24): inclination 10-60 deg
+  // with one padding node at each end (7.5 and 62.5 deg) so every cell in range has central cross derivatives; spin from
+  // a = 0.01 down in log(1 - a) to just past a = 0.99 plus one padding node (40 nodes, a = 0.01 ... 0.9924). No padding
+  // below a = 0.01: it would cross a = 0, where dr_ISCO/da is not finite, so the lowest spin cell (a = 0.01-0.13) has
+  // one-sided cross derivatives at its lower edge. 2048^2 refined 2 x 2, base seed 202; each node cached in
+  // dir/nodes-table-125-25 as it finishes, so a restart resumes; the table goes to dir/emulator-table-125-25.bin.
+  Gpu gpu(tracer, catalog);
+  const double qmax = 6 * obs::UAS * 1e10;
+  std::vector<double> an, in;
+  for (int k = 0; k <= 39; k++) an.push_back(1 - 0.99 * std::exp(-0.125 * k));  // increasing a, as Emulator requires
+  for (size_t k = 1; k < an.size(); k++)
+    if (!(an[k] > an[k - 1])) throw std::logic_error("emulator spin nodes must increase");
+  for (int k = 0; k <= 22; k++) in.push_back((7.5 + 2.5 * k) * DEG);
+  const std::string cache = dir + "/nodes-table-125-25", path = dir + "/emulator-table-125-25.bin";
+  std::filesystem::create_directories(cache);
+  std::printf("emulator table: %zu spin nodes (a = %.4f ... %.4f), %zu inclination nodes (%.1f ... %.1f deg), %zu nodes\n", an.size(),
+              an.front(), an.back(), in.size(), in.front() / DEG, in.back() / DEG, an.size() * in.size());
+  const obs::Emulator em = build_emulator(gpu, an, in, qmax, 2048, 2, cache);
+  obs::save_emulator(em, path);
+  std::printf("saved %s\n", path.c_str());
+  return 0;
+}
+
+int run_emulator_scan(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, bool spin, double i_fixed) {
+  // With spin (--emulator-scan-spin): the same along x = log(1 - a) at i = i_fixed, x = x0 - 0.15 ... x0 + 0.15 in steps
+  // of 0.025 around a = 0.94 (x0), so the 0.25 spin cell [x0 - 0.125, x0 + 0.125] of the saved emulator; the column is
+  // dV/dx = -(1 - a) dV/da.
+  // Phase 4 step 7: why does halving the inclination spacing barely help at mid-cell (--emulator-midcell)? Direct runs
+  // (2048^2 refined 2 x 2, base seed 202) at a = 0.94 and i = 58.5 ... 61.5 deg in 0.25 deg steps, so one 2.5 deg cell
+  // [58.75, 61.25] with a step outside each end. Reported, in thermal sigma rms with a 1% budget at the cell centre's data:
+  //  - smoothness: residual of a quartic least-squares fit to V(i) over the 13 runs (a smooth method leaves ~0);
+  //  - the inclination column vs central differences of the values, scaled to its Hermite weight over the cell (h / 8);
+  //  - at the cell's interior points, the direct run minus the cubic Hermite from the end nodes, (a) with the traced
+  //    columns, (b) with central-difference derivatives, (c) linear in the values;
+  //  - each direct run vs the noiseless 2048^2 data at its own point (the method's own error).
+  Gpu gpu(tracer, catalog);
+  obs::TrackOptions to;
+  to.jd0 = obs::julian_date(2017, 4, 11);
+  const obs::Coverage cov_all = obs::uv_tracks(obs::eht2017(), obs::m87(), to);
+  const double x0 = std::log(1 - 0.94), step = spin ? 0.025 : 0.25 * DEG, i_lo = 58.5 * DEG;
+  const int K = 13, n0 = 1, n1 = 11;  // nodes at k = 1 and k = 11 (58.75 and 61.25 deg, or x0 -/+ 0.125)
+  auto a_of = [&](int k) { return spin ? 1 - std::exp(x0 - 0.15 + k * step) : 0.94; };
+  auto i_of = [&](int k) { return spin ? i_fixed : i_lo + k * step; };
+  std::vector<double> xi_base, xi_dense;
+  double w_base, w_dense;
+  stratified(kSceneL, 2048, 1, 202u, xi_base, w_base);
+  stratified(kSceneL, 2048, 1, 101u, xi_dense, w_dense);
+  const std::vector<double> wd(xi_dense.size() / 2, w_dense);
+  auto dense_vis = [&](double a, double inc, obs::Geometry& g, bool set_flux, const std::vector<double>& uvq) {
+    const std::vector<double> I_d =
+        gpu.render_samples("kerr", fast_scene_options(a), scene_theta(a, inc), {}, xi_dense, kSceneTaper, false, Precision::Double).I;
+    if (set_flux) {
+      double sum0 = 0;
+      for (double v : I_d) sum0 += v * w_dense;
+      g.A = 0.6 / (g.theta_g * g.theta_g * sum0);
+    }
+    const std::vector<obs::cplx> VJ = gpu.visibilities(obs::linear_samples(g, 0, xi_dense, wd, I_d, {}, {}), uvq);
+    std::vector<obs::cplx> V;
+    for (size_t m = 0; m < uvq.size() / 2; m++) V.push_back(VJ[3 * m]);
+    return V;
+  };
+  // coverage, budget and flux normalisation from the cell centre (k = 6, 60 deg); one A for every run
+  obs::Geometry g0{3.8, 0.4, 0};
+  const std::vector<obs::cplx> D_all = dense_vis(a_of(6), i_of(6), g0, true, cov_all.uv());
+  obs::Coverage cov_th = cov_all;
+  cov_th.vis.clear();
+  std::vector<obs::cplx> D;
+  for (size_t m = 0; m < cov_all.vis.size(); m++)
+    if (std::abs(D_all[m]) >= 3 * cov_all.vis[m].sigma) {
+      cov_th.vis.push_back(cov_all.vis[m]);
+      D.push_back(D_all[m]);
+    }
+  const obs::Coverage cov = obs::with_systematic(cov_th, D, 0.01);
+  const std::vector<double> uv = cov.uv();
+  const size_t M = uv.size() / 2;
+  std::vector<std::vector<obs::cplx>> V(K), Vi(K);
+  for (int k = 0; k < K; k++) {
+    const double a = a_of(k), inc = i_of(k);
+    std::printf("direct run %d/%d at a = %.5f, i = %.2f deg\n", k + 1, K, a, inc / DEG);
+    const MethodSky ms = method_sky(gpu, a, inc, xi_base, w_base, node_config(2));
+    const std::vector<obs::cplx> VJ =
+        gpu.visibilities(obs::linear_samples(g0, 2, ms.xi_m, ms.w_m, ms.I_m, ms.dIf_m, ms.F_m, ms.pts, ms.coef), uv);
+    for (size_t m = 0; m < M; m++) {
+      V[k].push_back(VJ[5 * m]);
+      Vi[k].push_back(spin ? -(1 - a) * VJ[5 * m + 1] : VJ[5 * m + 2]);
+    }
+    const std::vector<obs::cplx> Dk = dense_vis(a, inc, g0, false, uv);
+    double e = 0;
+    for (size_t m = 0; m < M; m++) e += std::norm(V[k][m] - Dk[m]) / std::pow(cov.vis[m].sigma, 2);
+    std::printf("  direct vs its own noiseless data: %.4f sigma\n", std::sqrt(e / M));
+  }
+  auto rms = [&](const std::vector<obs::cplx>& x) {
+    double e = 0;
+    for (size_t m = 0; m < M; m++) e += std::norm(x[m]) / std::pow(cov.vis[m].sigma, 2);
+    return std::sqrt(e / M);
+  };
+  // quartic least squares in t = (k - 6) / 6, per visibility (real and imaginary parts together)
+  {
+    std::vector<double> A(K * 5);
+    for (int k = 0; k < K; k++)
+      for (int j = 0; j < 5; j++) A[k * 5 + j] = std::pow((k - 6) / 6.0, j);
+    std::vector<double> N(25, 0.0);
+    for (int r = 0; r < 5; r++)
+      for (int c = 0; c < 5; c++)
+        for (int k = 0; k < K; k++) N[r * 5 + c] += A[k * 5 + r] * A[k * 5 + c];
+    obs::cholesky(N, 5);
+    std::vector<std::vector<obs::cplx>> res(K, std::vector<obs::cplx>(M));
+    for (size_t m = 0; m < M; m++) {
+      for (int part = 0; part < 2; part++) {
+        std::vector<double> rhs(5, 0.0);
+        for (int j = 0; j < 5; j++)
+          for (int k = 0; k < K; k++) rhs[j] += A[k * 5 + j] * (part ? V[k][m].imag() : V[k][m].real());
+        const std::vector<double> c = obs::backward_solve_t(N, 5, obs::forward_solve(N, 5, rhs));
+        for (int k = 0; k < K; k++) {
+          double fit = 0;
+          for (int j = 0; j < 5; j++) fit += A[k * 5 + j] * c[j];
+          const double r = (part ? V[k][m].imag() : V[k][m].real()) - fit;
+          res[k][m] += part ? obs::cplx(0, r) : obs::cplx(r, 0);
+        }
+      }
+    }
+    std::printf("smoothness, quartic fit residual by run:");
+    for (int k = 0; k < K; k++) std::printf(" %.4f", rms(res[k]));
+    std::printf(" sigma\n");
+  }
+  // the inclination column vs central differences, scaled by h / 8 (h = 2.5 deg)
+  const double h = (n1 - n0) * step;
+  std::vector<std::vector<obs::cplx>> Dfd(K);
+  std::printf("column minus central difference, times h/8:");
+  for (int k = 1; k + 1 < K; k++) {
+    Dfd[k].resize(M);
+    std::vector<obs::cplx> d(M);
+    for (size_t m = 0; m < M; m++) {
+      Dfd[k][m] = (V[k + 1][m] - V[k - 1][m]) / (2 * step);
+      d[m] = (Vi[k][m] - Dfd[k][m]) * (h / 8);
+    }
+    std::printf(" %.4f", rms(d));
+  }
+  std::printf(" sigma\n");
+  std::printf("interior points, direct minus interpolation from the end nodes (Hermite with columns | Hermite with central "
+              "differences | linear):\n");
+  for (int k = n0 + 1; k < n1; k++) {
+    const double t = double(k - n0) / (n1 - n0);
+    const double h00 = 2 * t * t * t - 3 * t * t + 1, h10 = t * t * t - 2 * t * t + t, h01 = -2 * t * t * t + 3 * t * t, h11 = t * t * t - t * t;
+    std::vector<obs::cplx> ec(M), ef(M), el(M);
+    for (size_t m = 0; m < M; m++) {
+      const obs::cplx base = h00 * V[n0][m] + h01 * V[n1][m];
+      ec[m] = V[k][m] - (base + h * (h10 * Vi[n0][m] + h11 * Vi[n1][m]));
+      ef[m] = V[k][m] - (base + h * (h10 * Dfd[n0][m] + h11 * Dfd[n1][m]));
+      el[m] = V[k][m] - ((1 - t) * V[n0][m] + t * V[n1][m]);
+    }
+    std::printf("  a = %.5f, i = %.2f deg (t = %.1f): %.4f | %.4f | %.4f sigma\n", a_of(k), i_of(k) / DEG, t, rms(ec), rms(ef), rms(el));
   }
   return 0;
 }

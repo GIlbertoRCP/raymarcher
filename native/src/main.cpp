@@ -945,7 +945,7 @@ int main(int argc, char** argv) {
        observables_bias = false, profile_rays = false, tracer_speed = false,
        method_speed = false, emulator_probe = false,
        emulator_check = false, sample_budget = false,
-       emulator_spacing = false;
+       emulator_spacing = false, emulator_midcell = false, emulator_scan = false, emulator_axes = false, emulator_scan_spin = false, emulator_verify = false, emulator_verify_low = false, emulator_verify_high = false, emulator_build = false;
   std::string bench_out = "benchmark_report.json";
   std::string render_scene;
   bool out_given = false;
@@ -971,6 +971,14 @@ int main(int argc, char** argv) {
     else if (a == "--emulator-check") emulator_check = true;
     else if (a == "--sample-budget") sample_budget = true;
     else if (a == "--emulator-spacing") emulator_spacing = true;
+    else if (a == "--emulator-midcell") emulator_midcell = true;
+    else if (a == "--emulator-scan") emulator_scan = true;
+    else if (a == "--emulator-axes") emulator_axes = true;
+    else if (a == "--emulator-scan-spin") emulator_scan_spin = true;
+    else if (a == "--emulator-verify") emulator_verify = true;
+    else if (a == "--emulator-verify-low") emulator_verify_low = true;
+    else if (a == "--emulator-verify-high") emulator_verify_high = true;
+    else if (a == "--emulator-build") emulator_build = true;
     else if (a == "--out" && next()) {
       bench_out = argv[++i];
       out_given = true;
@@ -1038,6 +1046,13 @@ int main(int argc, char** argv) {
     if (emulator_probe) return run_emulator_probe(tracer, catalog);
     if (sample_budget) return run_sample_budget(tracer, catalog);
     if (emulator_spacing) return run_emulator_spacing(tracer, catalog, out_given ? bench_out : ".");
+    if (emulator_build) return run_emulator_build(tracer, catalog, out_given ? bench_out : ".");
+    if (emulator_verify) return run_emulator_verify(tracer, catalog, out_given ? bench_out : ".");
+    if (emulator_verify_low) return run_emulator_verify(tracer, catalog, out_given ? bench_out : ".", 0.5, 30);
+    if (emulator_verify_high) return run_emulator_verify(tracer, catalog, out_given ? bench_out : ".", 0.98, 20);
+    if (emulator_scan) return run_emulator_scan(tracer, catalog);
+    if (emulator_scan_spin) return run_emulator_scan(tracer, catalog, true, 58.75 * 3.14159265358979323846 / 180);
+    if (emulator_midcell || emulator_axes) return run_emulator_midcell(tracer, catalog, out_given ? bench_out : ".", emulator_axes);
     if (validate || bench_tangents || image_gradients || gate1 || observables || observables_bias || tracer_speed || method_speed || emulator_check) {
       const SystemInfo info = system_info(tracer);
       const SystemStrings strings{info.gpu, info.arch, info.driver, cuda_version(info.cuda_driver),

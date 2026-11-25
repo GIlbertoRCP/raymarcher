@@ -1,6 +1,9 @@
 // Tests of the observation model (src/obs.h), Phase 4 step 6. Included by test_main.cpp; uses its CHECK macro.
 #pragma once
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 
 #include "obs.h"
@@ -648,6 +651,53 @@ inline void test_emulator() {
   CHECK(e_node < 1e-11, "emulator at a node: %.2e", e_node);
   CHECK(e_grad < 1e-8, "emulator gradient vs its FD: %.2e", e_grad);
   CHECK(e_mid < 1e-2, "emulator between nodes: %.2e", e_mid);
+}
+
+inline void test_emulator_node_cache() {
+  // Resumable builds: node files round-trip bit for bit, and a file is refused (tables untouched) when it is missing,
+  // truncated, for another node, or built with other parameters.
+  obs::Emulator em;
+  em.grid = obs::FourierGrid::covering(14, 4.2 * obs::UAS * 8.4e9);
+  em.a = {0.3, 0.4};
+  em.inc = {0.4, 0.5};
+  em.allocate();
+  std::mt19937_64 rng(7);
+  std::normal_distribution<double> N;
+  for (cplx& t : em.T) t = cplx(N(rng), N(rng));
+  const std::string dir = (std::filesystem::temp_directory_path() / "raymarcher-node-cache-test").string();
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const double meta[3] = {2048, 2, 202};
+  const std::string p01 = dir + "/n01.bin";
+  obs::save_emulator_node(em, 0, 1, meta, p01);
+  obs::Emulator fresh = em;
+  fresh.allocate();
+  CHECK(obs::load_emulator_node(fresh, 0, 1, meta, p01), "node file reads back");
+  size_t diff = 0;
+  for (int k = 0; k < 3; k++)
+    for (size_t j = 0; j < em.grid.size(); j++) diff += fresh.table(0, 1, k)[j] != em.table(0, 1, k)[j];
+  CHECK(diff == 0, "node tables round-trip bit for bit (%zu differ)", diff);
+  size_t other = 0;
+  for (size_t j = 0; j < fresh.grid.size(); j++) other += fresh.table(1, 1, 0)[j] != cplx(0);
+  CHECK(other == 0, "loading one node leaves the others untouched");
+  obs::Emulator probe = em;
+  probe.allocate();
+  const double meta2[3] = {1024, 2, 202};
+  CHECK(!obs::load_emulator_node(probe, 0, 1, meta2, p01), "node file refused for other build parameters");
+  CHECK(!obs::load_emulator_node(probe, 1, 1, meta, p01), "node file refused for another node");
+  CHECK(!obs::load_emulator_node(probe, 0, 1, meta, dir + "/missing.bin"), "missing node file refused");
+  {
+    std::ifstream in(p01, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::ofstream out(dir + "/short.bin", std::ios::binary);
+    out.write(bytes.data(), std::streamsize(bytes.size() - 16));
+  }
+  CHECK(!obs::load_emulator_node(probe, 0, 1, meta, dir + "/short.bin"), "truncated node file refused");
+  size_t touched = 0;
+  for (const cplx& t : probe.T) touched += t != cplx(0);
+  CHECK(touched == 0, "refused node files leave the tables untouched");
+  CHECK(!std::filesystem::exists(p01 + ".tmp"), "no temporary file left behind");
+  std::filesystem::remove_all(dir);
 }
 
 }  // namespace obs_test

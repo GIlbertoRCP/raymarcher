@@ -21,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <fstream>
 #include <map>
 #include <random>
@@ -432,6 +433,46 @@ inline Emulator load_emulator(const std::string& path) {
   f.read(reinterpret_cast<char*>(e.T.data()), e.T.size() * sizeof(cplx));
   if (!f) throw std::runtime_error("truncated emulator file " + path);
   return e;
+}
+
+/**
+ * One node's tables (F, FA, FI; FAI is derived from neighbours) for resumable builds: "RMNODE1", L, W, os, half, a, inc and
+ * the caller's 3 build parameters (meta, e.g. base samples, refinement, seed), then 3 tables. Written to path.tmp and
+ * renamed, so an interrupted write never leaves a valid-looking file.
+ */
+inline void save_emulator_node(const Emulator& e, size_t ia, size_t ii, const double meta[3], const std::string& path) {
+  const std::string tmp = path + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot write " + tmp);
+    const char magic[8] = "RMNODE1";
+    f.write(magic, 8);
+    const double hd[9] = {e.grid.kb.L, double(e.grid.kb.W), e.grid.kb.os, double(e.grid.half), e.a[ia], e.inc[ii], meta[0], meta[1], meta[2]};
+    f.write(reinterpret_cast<const char*>(hd), sizeof hd);
+    for (int k = 0; k < 3; k++) f.write(reinterpret_cast<const char*>(e.table(ia, ii, k)), e.grid.size() * sizeof(cplx));
+    if (!f) throw std::runtime_error("write failed: " + tmp);
+  }
+  std::remove(path.c_str());
+  if (std::rename(tmp.c_str(), path.c_str()) != 0) throw std::runtime_error("cannot rename " + tmp);
+}
+
+/** Reads a node file into e's (ia, ii) tables; false (tables untouched) if it is missing, truncated or built differently. */
+inline bool load_emulator_node(Emulator& e, size_t ia, size_t ii, const double meta[3], const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return false;
+  char magic[8];
+  double hd[9];
+  f.read(magic, 8);
+  f.read(reinterpret_cast<char*>(hd), sizeof hd);
+  if (!f || std::string(magic, 7) != "RMNODE1") return false;
+  const double want[9] = {e.grid.kb.L, double(e.grid.kb.W), e.grid.kb.os, double(e.grid.half), e.a[ia], e.inc[ii], meta[0], meta[1], meta[2]};
+  for (int k = 0; k < 9; k++)
+    if (hd[k] != want[k]) return false;
+  std::vector<cplx> buf(3 * e.grid.size());
+  f.read(reinterpret_cast<char*>(buf.data()), buf.size() * sizeof(cplx));
+  if (!f || f.peek() != std::char_traits<char>::eof()) return false;
+  for (int k = 0; k < 3; k++) std::copy(buf.begin() + k * e.grid.size(), buf.begin() + (k + 1) * e.grid.size(), e.table(ia, ii, k));
+  return true;
 }
 
 // --- Array geometry ----------------------------------------------------------------------------------------

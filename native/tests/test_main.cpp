@@ -628,6 +628,7 @@ int main() {
       {"obs_loss_gradients", obs_test::test_loss_gradients},
       {"obs_fourier_table", obs_test::test_fourier_table},
       {"obs_emulator", obs_test::test_emulator},
+      {"obs_emulator_node_cache", obs_test::test_emulator_node_cache},
       {"camera_frame_orthonormal", [] {
          const double s[1] = {1}, k[2] = {1, 0.9}, m[1] = {1};
          check_camera_frame<rm::schwarzschild::Metric>("schwarzschild", s);

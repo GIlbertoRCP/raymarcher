@@ -22,6 +22,16 @@ else()
 endif()
 add_test(NAME physics COMMAND raymarcher_tests)
 
+# --- Inference engine C API (Phase 4 step 7) ------------------------------
+# CPU only: the (a, i) emulator and the data-domain losses, loaded by inference/raymarcher_infer through ctypes.
+add_library(raymarcher_infer SHARED src/infer_capi.cpp)
+target_include_directories(raymarcher_infer PRIVATE src)
+if(MSVC)
+    target_compile_options(raymarcher_infer PRIVATE /W4)
+else()
+    target_compile_options(raymarcher_infer PRIVATE -Wall -Wextra)
+endif()
+
 if(NOT RAYMARCHER_BUILD_VIEWER)
     return()
 endif()
