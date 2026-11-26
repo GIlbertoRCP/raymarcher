@@ -656,6 +656,11 @@ The earlier 39 h / 14 h estimates assumed a smaller node count and are supersede
     - an nvlddmkm event 153 (GPU reset).
     A logoff ends every process in the session, so the launcher died with the build; it can survive a crash but not a logoff. Found at 22:27 and restarted from the cache (79 nodes).
   - The remaining 841 nodes take about 39 h: done around 2026-11-26 14:00 if not interrupted.
+  - **Interrupted again at 2026-11-25 02:59 after 186 nodes**, with the same sequence: an nvlddmkm 153 at 02:59:44, then a logoff and SetSuspendState at 02:59:51, then sleep. The PC woke at 17:30. Found at 20:51 and restarted from the cache, so the build lost about 18 h.
+    - Event 187 names winlogon.exe as the caller each time, and the same logoff-plus-sleep happened at 2026-11-24 02:05 as well, before the build started.
+    - The GPU reset came 3–7 s before the last two, but not before the first (and the reset at 2026-11-24 15:37 had no logoff after it), so the reset is not shown to be the cause.
+    - **Cause:** the user signed out and put the PC to sleep (confirmed 2026-11-25). No fault in the build or the system. Long runs need the PC left on and signed in.
+    - 734 nodes remain at about 160 s each: about 33 h, done around 2026-11-27 05:30 if not interrupted.
   - **Surviving a logoff** would need the build to run outside the user session, for example as a scheduled task. That is a system setting, so it is the user's call.
 
 ## Step 7 progress (2026-11-24): the Python side, in progress
@@ -735,9 +740,121 @@ Written while the table builds. Everything is tested on the a = 0.94, i = 60° v
 - **Iid ESS tolerance:** the first version used 4 × 2,000 draws and failed on one parameter (ESS 0.74 of the draws). Geyer's rule also sums the first run of positive noise autocorrelations, of about 1/√(cn) each. Longer chains keep that inside the tolerance; the estimator is unchanged.
 - **At this SNR the posterior is close to Gaussian,** so NUTS and Laplace agree. The samplers' value shows where they do not: low SNR, closure-only data and the PA modes.
 
-**Next on the Python side:**
-- Sampling with amplitude products, whose two PA modes must be handled (wrapped mod π).
-- Then the full table instead of the patch.
+**Amplitude products and the cut of the PA circle (2026-11-25):**
+- Draws are reported with PA wrapped to its period, (−π/2, π/2] for the amplitude products. A mode near the cut splits across it, which ruins the mean, sd, R-hat and ESS.
+  - `Samples` now carries the period. `Samples.centred(pa_ref)` maps PA to pa_ref plus its offset wrapped to the period, so there is no cut inside the posterior. For the amplitude products it also folds the two exact modes PA and PA + π into one. Diagnostics are computed on centred draws, with pa_ref the MAP's PA.
+- **The log-Jacobian is now computed stably** (log-sigmoid through `logaddexp`). The amplitude test raised a divide-by-zero warning: a NUTS proposal far out in z rounded the sigmoid to 1. That step was rejected anyway, but the potential is now finite for any z.
+
+| Check | Result | Tolerance |
+| --- | --- | --- |
+| Synthetic draws on the cut (sd 0.01, period π): sd wrapped / centred | > 1 / 0.0100; R-hat < 1.01 | centred sd within 0.001 |
+| Log-Jacobian at z = ±40, 800 | finite, equal to the asymptote | 1e-9 relative |
+| NUTS, 2 × (200 + 400), noisy amplitudes, truth PA = π/2 (on the cut) | 400 s, 6,628 gradients, 0 divergences; 23% of wrapped draws on the smaller side of the cut; R-hat 0.998–0.999; ESS 596–828; mean − MAP ≤ 0.031 sd; sd / Laplace 0.949–1.006 | 0 divergences; ≥ 5% on each side (the test exercises the cut); R-hat < 1.01; ESS ≥ 300; mean within 0.25 sd; sd within 15% |
+
+- The complex-visibility NUTS and emcee tests, rerun on centred draws, give the same numbers as before (NUTS 399 s here against 271 s, because two SBC runs shared the CPU).
+- pytest: 31 fast tests (51 s, run with RuntimeWarning as an error) and the 3 slow sampler tests (24 min) pass. The fourth slow test, in `test_infer.py`, was not rerun; its code is unchanged.
+
+**Next on the Python side:** the full table instead of the patch.
+
+## Step 8 progress (2026-11-24): SBC machinery and a dry run on the patch
+
+**SBC** (`inference/raymarcher_infer/sbc.py`, Talts et al. 2018): the rank of the truth among L posterior draws, per parameter. PA's rank is taken on its offset from the draws' circular mean, wrapped to `pa_period`.
+
+**Bands, fixed before any run:**
+- **Ranks:** χ² of 10 equal bins against uniform. Pass if p ≥ 0.01 / k per parameter.
+- **Coverage of the central 68% and 95% intervals:** pass if inside the two-sided binomial band, with tail 0.01 / (2 k m) at each end.
+- **Family-wise error:** k = 4 parameters and m = 2 levels, Bonferroni. A calibrated posterior fails the whole report with probability ≤ 2%. Without the correction, 12 tests at 1% each would fail a calibrated posterior about 11% of the time.
+- **Coverage is defined on ranks** (`rank_interval`): covered when the rank lies in the central level · (L + 1) of the L + 1 positions, which is exact under calibration. L = 199 gives (32, 167) for 68% and (5, 194) for 95%.
+  - The first version read the intervals off the draws by quantile. With L = 99 that covers about 93.5% for a nominal 95%. It failed the calibrated test model at 0.924–0.937.
+
+**Unit tests** (`inference/tests/test_sbc.py`, model with an exact posterior, 1,000 datasets):
+- A calibrated posterior passes: rank p 0.10–0.96; coverage 0.674–0.696 (68%) and 0.948–0.955 (95%).
+- An sd 0.7× too small fails, with 68% coverage below 0.6.
+- A mean shifted by 0.3 fails the rank test.
+- The circular offset handles the ±π cut.
+
+**Dry run** (`inference/scripts/sbc_laplace.py`, the a = 0.94, i = 60° patch):
+- **Per dataset:**
+  1. θ* from the prior over the patch's range;
+  2. emulator data at θ* plus noise, with the seed recorded;
+  3. multi-start L-BFGS from prior draws, never from θ*;
+  4. the Laplace approximation, with 199 draws truncated to the prior;
+  5. ranks.
+- **Labelled limitations:**
+  - the data come from the emulator, so this calibrates the inference, not the forward model;
+  - σ and the SNR cut are evaluated at the noiseless data at θ*, so the likelihood omits σ's dependence on θ (second order at a 1% budget);
+  - the patch prior is narrow.
+- **Run 1, complex visibilities, 4 full starts: fails** (`validation/results/sbc-laplace-patch-visibility-run1.json`, 1,460 s).
+  - 95% coverage was 0.875–0.89, against a band of about 0.91–0.98. The rank histograms are U-shaped.
+  - **Cause:** in 14 of 200 datasets (7%) every start stuck in a wrong mode. Each stuck fit is 70–160° off in PA, mostly with θ_g 1–2.6 µas/M too small, at large true θ_g (3.5–6).
+    - The fit quality, z = (MAP value − (n_data − 4)/2) / √((n_data − 4)/2), is 23,000–67,000 for those fits.
+    - Their truths rank at 0 or 199.
+  - **Without them** (shown for diagnosis only, not as a pass):
+    - 95% coverage is 0.941–0.957 and 68% coverage 0.634–0.688;
+    - the good fits' z has mean 0.02 and sd 0.95.
+
+    So the Laplace widths look calibrated, and the failure is the optimiser's.
+- **Fix: screened multi-start** (`map_fit`, now the default). 16 starts from the prior each run 15 L-BFGS iterations, and the best 3 run to convergence.
+  - On the 14 stuck datasets (`inference/scripts/refit_failed.py`): all reach z between −1.7 and 0.9.
+  - Cost: 375–555 evaluations per fit (median 450), against about 200 before.
+- **Run 2,** with the screened search: complex visibilities and closure phases, 200 datasets each.
+  - **Complex visibilities: PASS** (`validation/results/sbc-laplace-patch-visibility.json`, 4,324 s on one CPU thread, Windows 11; code at 3d64da9 plus the uncommitted screened `map_fit`).
+
+    | parameter | rank χ² p (pass > 0.0025) | 68% coverage (band 0.57–0.785) | 95% coverage (band 0.895–0.99) |
+    |---|---|---|---|
+    | spin | 0.290 | 0.650 | 0.945 |
+    | inclination | 0.534 | 0.690 | 0.960 |
+    | θ_g | 0.283 | 0.635 | 0.945 |
+    | PA | 0.141 | 0.645 | 0.950 |
+
+    - Fit quality: z from −2.22 to 2.39 (median 0.08), none above 3, so no stuck fits. Evaluations per fit: median 457, max 612.
+    - 68% coverage sits a little below 0.68 for three parameters (0.635–0.650), inside the band. Watch for it on the full table, where the prior is wider and the Laplace approximation is tested harder.
+  - **Closure phases: PASS** (`validation/results/sbc-laplace-patch-closure-phase.json`, 5,517 s on one CPU thread, Windows 11; same code).
+
+    | parameter | rank χ² p (pass > 0.0025) | 68% coverage (band 0.57–0.785) | 95% coverage (band 0.895–0.99) |
+    |---|---|---|---|
+    | spin | 0.384 | 0.710 | 0.935 |
+    | inclination | 0.946 | 0.695 | 0.945 |
+    | θ_g | 0.109 | 0.640 | 0.960 |
+    | PA | 0.637 | 0.705 | 0.965 |
+
+    - Fit quality: z from −2.39 to 3.07 (median 0.04). One fit is above 3 and none above 5. Half a χ² is skewed to the right, so one z near 3 in 200 is not a sign of a stuck fit. Evaluations per fit: median 461, max 635.
+    - θ_g at 68% is again a little low (0.640, against 0.635 for complex visibilities), inside the band both times. A watch item for the full table, not a failure.
+  - **Conclusion of the dry run (complex visibilities and closure phases):** with the screened search, the SBC machinery and the Laplace approximation are calibrated on the a = 0.94 patch for both products.
+- **Run 2, amplitude products** (PA identified mod π, ranks on circular offsets with period π; same code and bands):
+  - **Log closure amplitudes: PASS** (`sbc-laplace-patch-log-closure-amp.json`, 5,703 s). Rank p 0.094–0.504; 68% coverage 0.625–0.675; 95% coverage 0.925–0.950. Fit z from −2.28 to 3.31, none above 5.
+  - **Visibility amplitudes: PASS, near the lower band** (`sbc-laplace-patch-amplitude.json`, 4,847 s).
+
+    | parameter | rank χ² p | 68% coverage | 95% coverage (band 0.895–0.99) |
+    |---|---|---|---|
+    | spin | 0.141 | 0.605 | 0.905 |
+    | inclination | 0.071 | 0.650 | 0.910 |
+    | θ_g | 0.163 | 0.610 | 0.900 |
+    | PA | 0.658 | 0.640 | 0.935 |
+
+    - Fit z from −2.56 to 2.59, so no stuck fits.
+    - **A one-sided excess:** spin, i and θ_g each have 33–34 ranks in the top bin (20 expected), from the same 23 datasets. Their MAP errors in Laplace sd are 0.86–0.99 correlated: one near-degenerate direction. Truths more than 1.96 sd above the MAP against below: spin 15 / 3 (two-sided binomial p 0.008), θ_g 15 / 2 (p 0.002), i 12 / 8. The excess is largest at small θ_g: 7 of 35 datasets with θ_g < 2.5.
+  - **Diagnosis so far** (each step tested a hypothesis):
+    1. *Laplace misses a skewed posterior?* No, on the dataset checked so far. NUTS on the worst dataset (#149, truth 3.3 sd from the MAP) puts the truth beyond all its draws in a, i and θ_g (quantile 1.000). NUTS's mean is within 0.05 sd of the MAP and its skew is 0.32. The posterior itself excludes the truth. 7 more datasets are running (`inference/scripts/nuts_check.py`, output `nuts-check-patch-amplitude.json`).
+    2. *Rician bias* (the data are |V + n|, the loss is Gaussian about |V|)? No (`inference/scripts/rician_bias.py`, `rician-bias-patch.json`). Fitting noiseless data equal to the exact Rice mean moves the MAP by at most 0.09 sd. The bias grows with θ_g, the opposite of the pattern. After the SNR cut every baseline has total SNR ≥ 7.6 (median 49–85, the 1% budget capping it near 100).
+    3. *A second mode near the truth that the search misses?* No. On all 23 datasets a fit started at the truth returns to the reported MAP (within 0.000 sd). The −log posterior at the truth is 1.5–7.6 above the MAP, as for a 4-parameter Gaussian.
+    4. *A fluctuation?* Possibly. Of the 12 above/below splits (3 parameters × 4 products), others lean too: complex visibilities θ_g 1 / 9 (p 0.021), log closure amplitudes θ_g 5 / 0 (p 0.062). The smallest of 12 p values falls at or below 0.002 with probability about 0.024.
+  - **A seed leak, found while checking (fixed):** `map_fit`'s starts used `default_rng(seed)`, the stream that also drew θ*, so the first start had exactly the true spin, in runs 1 and 2 and in `refit_failed.py`. With one mode it cannot change the MAP, but it may have helped the search. The starts now use `SeedSequence([seed, 1])` (`fit_seed` in `sbc_laplace.py`).
+  - **Running:**
+    - An amplitude replication with new seeds (base 20271124), to tell a fluctuation from an effect. Criterion, set before the run: the effect counts as real if spin or θ_g again has ≥ 12 truths above 1.96 sd and ≤ 5 below.
+    - Complex visibilities rerun with independent starts (same truths and noise as run 2), to check that the "no stuck fits" result did not lean on the leak.
+  - **Amplitude replication: PASS, and the excess does not replicate** (`sbc-laplace-patch-amplitude-rep.json`, seeds 20271124+, independent starts, 5,101 s).
+
+    | parameter | rank χ² p | 68% coverage | 95% coverage |
+    |---|---|---|---|
+    | spin | 0.410 | 0.730 | 0.955 |
+    | inclination | 0.789 | 0.690 | 0.990 |
+    | θ_g | 0.658 | 0.720 | 0.960 |
+    | PA | 0.575 | 0.705 | 0.955 |
+
+    - Truths above / below 1.96 sd: spin 4 / 3, i 1 / 2, θ_g 6 / 3, so the pre-set criterion (≥ 12 above and ≤ 5 below) is not met. Fit z −2.65 to 2.33.
+    - **Conclusion: the one-sided excess in the first amplitude run was a fluctuation.** Pooled over both runs (400 datasets, same bands recomputed for n = 400): rank p 0.534–0.834; 68% coverage 0.665–0.672 (band 0.602–0.752); 95% coverage 0.930–0.950 (band 0.912–0.980). PASS.
+  - **Complex visibilities with independent starts: the leak did not matter** (`sbc-laplace-patch-visibility-noleak.json`, 4,950 s). All 200 MAPs equal run 2's: −log posterior within 1.1e-11, parameters within 0.0000 sd. The report is identical: PASS, fit z −2.22 to 2.39.
 
 ## Open questions
 

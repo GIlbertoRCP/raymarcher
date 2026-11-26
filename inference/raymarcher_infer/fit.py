@@ -94,14 +94,21 @@ class MapResult:
     extra: dict = field(default_factory=dict)
 
 
-def map_fit(problem: Problem, prior: Prior, n_starts: int = 8, seed: int = 0, starts: np.ndarray | None = None,
-            gtol: float = 1e-8, maxiter: int = 500) -> MapResult:
-    """Multi-start L-BFGS-B on the -log posterior; starts drawn from the prior unless given."""
+def map_fit(problem: Problem, prior: Prior, n_starts: int = 16, seed: int = 0, starts: np.ndarray | None = None,
+            gtol: float = 1e-8, maxiter: int = 500, screen_iter: int | None = 15, keep: int = 3) -> MapResult:
+    """
+    Multi-start L-BFGS-B on the -log posterior; starts drawn from the prior unless given.
+
+    The posterior is multimodal in PA and theta_g (a wrong PA basin 70-160 deg away, often with too small a theta_g): with
+    4 full starts, 14 of 200 SBC datasets had every start stuck (2026-11-24). So the starts are screened: each runs
+    screen_iter L-BFGS iterations, and the keep best are run to convergence (screen_iter=None runs every start fully).
+    """
     rng = np.random.default_rng(seed)
     S = prior.sample(rng, n_starts) if starts is None else np.atleast_2d(np.asarray(starts, dtype=np.float64))
     bounds = list(zip(prior.lower(), prior.upper()))
     bounds = [(lo if np.isfinite(lo) else None, hi if np.isfinite(hi) else None) for lo, hi in bounds]
     count = [0]
+    period = pa_period(problem.product)
 
     def f(t):
         count[0] += 1
@@ -110,11 +117,20 @@ def map_fit(problem: Problem, prior: Prior, n_starts: int = 8, seed: int = 0, st
             return 1e300, np.zeros(4)
         return v, g
 
+    def run(s, iters):
+        return minimize(f, s, jac=True, method="L-BFGS-B", bounds=bounds, options={"gtol": gtol, "ftol": 1e-15, "maxiter": iters})
+
+    if screen_iter is not None and len(S) > keep:
+        screened = [run(s, screen_iter) for s in S]
+        order = np.argsort([r.fun for r in screened])[:keep]
+        polish = [screened[k].x for k in order]
+    else:
+        polish = list(S)
     ends, values, ok = [], [], []
-    for s in S:
-        r = minimize(f, s, jac=True, method="L-BFGS-B", bounds=bounds, options={"gtol": gtol, "ftol": 1e-15, "maxiter": maxiter})
+    for s in polish:
+        r = run(s, maxiter)
         x = r.x.copy()
-        x[3] = wrap_pa(x[3], pa_period(problem.product))
+        x[3] = wrap_pa(x[3], period)
         ends.append(x)
         values.append(r.fun)
         ok.append(r.success)

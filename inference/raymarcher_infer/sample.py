@@ -40,7 +40,8 @@ class Transform:
         z = np.asarray(z, dtype=np.float64)
         s = 1 / (1 + np.exp(-z[:3]))
         d = np.concatenate([(self.hi - self.lo) * s * (1 - s), [1.0]])
-        logdet = float(np.sum(np.log(self.hi - self.lo) + np.log(s) + np.log1p(-s)))
+        # log s = -log(1 + e^-z), log(1 - s) = -log(1 + e^z): finite for any z (s rounds to 0 or 1 beyond |z| ~ 37)
+        logdet = float(np.sum(np.log(self.hi - self.lo) - np.logaddexp(0, -z[:3]) - np.logaddexp(0, z[:3])))
         dlog = np.concatenate([1 - 2 * s, [0.0]])
         return d, logdet, dlog
 
@@ -73,14 +74,25 @@ class _Potential(torch.autograd.Function):
 
 @dataclass
 class Samples:
-    theta: np.ndarray       # chains x draws x 4, PA wrapped to pa_period
+    theta: np.ndarray       # chains x draws x 4, PA wrapped to (-period / 2, period / 2]
     method: str
     divergences: int = 0
     evaluations: int = 0
     seconds: float = 0.0
+    period: float = 2 * np.pi   # the PA period the data identify (fit.pa_period)
 
     def flat(self) -> np.ndarray:
         return self.theta.reshape(-1, 4)
+
+    def centred(self, pa_ref: float) -> np.ndarray:
+        """
+        theta with PA as pa_ref + its offset from pa_ref wrapped to the period: a copy with no cut inside the posterior
+        (for a mode near +-period / 2 the wrapped draws split across the cut, which ruins means, sds, R-hat and ESS).
+        Take pa_ref from the MAP. For the amplitude products this also folds the two exact modes, PA and PA + pi, into one.
+        """
+        out = self.theta.copy()
+        out[..., 3] = pa_ref + wrap_pa(out[..., 3] - pa_ref, self.period)
+        return out
 
 
 def nuts(problem: Problem, prior: Prior, laplace_fit, chains: int = 2, warmup: int = 300, draws: int = 500, seed: int = 0,
@@ -121,7 +133,7 @@ def nuts(problem: Problem, prior: Prior, laplace_fit, chains: int = 2, warmup: i
         out.append(th)
         d = mcmc.diagnostics().get("divergences", {})
         div += sum(len(v) for v in d.values())
-    return Samples(np.array(out), "NUTS", div, count[0], time.perf_counter() - t0)
+    return Samples(np.array(out), "NUTS", div, count[0], time.perf_counter() - t0, pa_period(problem.product))
 
 
 def ensemble(problem: Problem, prior: Prior, init_mean, init_cov, walkers: int = 16, steps: int = 600, burn: int = 200,
@@ -150,7 +162,7 @@ def ensemble(problem: Problem, prior: Prior, init_mean, init_cov, walkers: int =
     s.run_mcmc(p0, steps, progress=False)
     chain = s.get_chain()[burn:].transpose(1, 0, 2).copy()  # walkers x draws x 4
     chain[..., 3] = wrap_pa(chain[..., 3], period)
-    return Samples(chain, "emcee", 0, count[0], time.perf_counter() - t0)
+    return Samples(chain, "emcee", 0, count[0], time.perf_counter() - t0, period)
 
 
 def _autocorr(x: np.ndarray) -> np.ndarray:
