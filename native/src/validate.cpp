@@ -3559,6 +3559,30 @@ int run_emulator_build(NvrtcTracer& tracer, const std::vector<CatalogEntry>& cat
   return 0;
 }
 
+int run_emulator_patch(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& dir, int emission_model) {
+  // Phase 4 step 8 misspecification test: the --emulator-verify patch's 4 x 4 nodes (a = 0.94, i = 60 deg; 0.125 in
+  // log(1 - a) by 2.5 deg; 2048^2 refined 2 x 2, base seed 202) built with an alternative emission model of rm/emission.h,
+  // which the kernels get from the RM_EMISSION_MODEL environment variable. Saved to dir/emulator-verify-125-25-em<n>.bin,
+  // nodes cached in dir/nodes-verify-125-25-em<n>. Data simulated from it are fitted with the model-0 patch.
+  const char* env = std::getenv("RM_EMISSION_MODEL");
+  if (!env || std::atoi(env) != emission_model || emission_model < 1 || emission_model > 2)
+    throw std::runtime_error("--emulator-patch-model n needs RM_EMISSION_MODEL=n in the environment, n = 1 or 2");
+  Gpu gpu(tracer, catalog);
+  const double qmax = 6 * obs::UAS * 1e10;
+  const double x0 = std::log(1 - 0.94), i0 = 60 * DEG, dx = 0.125, di = 2.5 * DEG;
+  const std::vector<double> an = {1 - std::exp(x0 + 1.5 * dx), 1 - std::exp(x0 + 0.5 * dx), 1 - std::exp(x0 - 0.5 * dx),
+                                  1 - std::exp(x0 - 1.5 * dx)};
+  const std::vector<double> in = {i0 - 1.5 * di, i0 - 0.5 * di, i0 + 0.5 * di, i0 + 1.5 * di};
+  const std::string tag = "-em" + std::to_string(emission_model);
+  const std::string path = dir + "/emulator-verify-125-25" + tag + ".bin", cache = dir + "/nodes-verify-125-25" + tag;
+  std::filesystem::create_directories(cache);
+  std::printf("emulator patch with emission model %d: 16 nodes\n", emission_model);
+  const obs::Emulator em = build_emulator(gpu, an, in, qmax, 2048, 2, cache);
+  obs::save_emulator(em, path);
+  std::printf("saved %s\n", path.c_str());
+  return 0;
+}
+
 int run_emulator_scan(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, bool spin, double i_fixed) {
   // With spin (--emulator-scan-spin): the same along x = log(1 - a) at i = i_fixed, x = x0 - 0.15 ... x0 + 0.15 in steps
   // of 0.025 around a = 0.94 (x0), so the 0.25 spin cell [x0 - 0.125, x0 + 0.125] of the saved emulator; the column is

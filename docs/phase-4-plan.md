@@ -22,7 +22,7 @@ Phase 4 steps 1–8 need none of the missing items. They stay open as Phase 3 wo
 ## Gates
 
 1. **Gradients are right.** Per-ray sensitivities agree with central finite differences in fp64 (relative 10⁻⁶); symbolic tangents agree with an independent dual-number implementation (10⁻¹⁰); the image-loss gradient agrees with finite differences of supersampled images to 1%.
-2. **Posteriors are calibrated.** Simulation-based calibration passes for (a, i, θ_g, PA) on synthetic image-domain data over at least 200 prior draws; 68% and 95% coverage within the binomial band.
+2. **Posteriors are calibrated.** Simulation-based calibration passes for (a, i, θ_g, PA) on synthetic EHT 2017 interferometric data (four products, full emulator table) over at least 200 prior draws; 68% and 95% coverage within the binomial band. (Amended 2026-11-27 from "image-domain data"; see amendment 7.)
 3. **Results are published** on the verification page and in an essay chapter, every number read from `validation/results/`.
 
 ## Key design decisions
@@ -48,6 +48,12 @@ Phase 4 steps 1–8 need none of the missing items. They stay open as Phase 3 wo
    - Datasets versioned by generator git hash and seed.
 6. **Later phase:** neural-field emission fitted jointly with spin, via the adjoint.
 
+## Amendments (user decisions, 2026-11-27)
+
+7. **Gate 2 is on interferometric data.** It reads: SBC passes for (a, i, θ_g, PA) on synthetic EHT 2017 data (complex visibilities, visibility amplitudes, closure phases and log closure amplitudes) from the full emulator table, over at least 200 prior draws per product, with 68% and 95% coverage within the binomial band. Interferometric data are what the EHT measures. The image-domain SBC in the original wording is dropped, and the image-domain χ² of step 6 stays as a forward-model check.
+8. **Step 10 (real EHT data) is deferred to future work.** It needs an optically thin emission model, which Phase 3 did not build, and the public EHT 2017 data. Phase 4 is finished with steps 8, 9, 11 and 12.
+9. **Plotting and flows:** matplotlib and zuko added to `inference/requirements.txt` (pinned).
+
 ## Steps
 
 0. Phase 3 landed and validated on the GPU (see table above).
@@ -60,7 +66,7 @@ Phase 4 steps 1–8 need none of the missing items. They stay open as Phase 3 wo
 7. **Inference engine** (`inference/`, Python): C API + ctypes, PyTorch autograd.Function, multi-start L-BFGS, Laplace (Gauss–Newton Fisher), NUTS, emcee cross-check.
 8. **Calibration and information curves.** SBC ≥ 200 datasets; posterior width vs beam, SNR, inclination; misspecification test. Gate 2.
 9. **Amortised inference** (see amendment 5).
-10. **Real data (stretch):** EHT 2017 M87* with a declared optically thin emission model; compare θ_g with EHT Paper VI (3.8 ± 0.4 µas).
+10. **Real data (stretch; deferred to future work 2026-11-27, amendment 8):** EHT 2017 M87* with a declared optically thin emission model; compare θ_g with EHT Paper VI (3.8 ± 0.4 µas).
 11. **Publish:** verification-page sections, essay chapter 7 with an in-browser fit, README section.
 12. **Benchmarks:** gradient cost vs plain render (symbolic vs dual, fp32 vs fp64), registers/occupancy, rays/s, NUTS samples/min.
 
@@ -684,7 +690,7 @@ Written while the table builds. Everything is tested on the a = 0.94, i = 60° v
   - i isotropic (∝ sin i), truncated to the table's range;
   - θ_g uniform on 1.5–6 µas/M, the q grid covering ≤ 6;
   - PA uniform on the circle.
-- **The flux scale A is fixed** from the total flux at the truth (total flux assumed known).
+- **The total flux is known** (0.6 Jy). Until 2026-11-27 (C API version 1) the code fixed the flux scale A at its value at the truth instead, which leaked the truth's spin into the fit; version 2 holds the total flux fixed at every θ. See "Step 8 progress (2026-11-27)".
 - **The synthetic data are the emulator's own output** at the truth: this tests the inference stack, not the forward model.
 - **Laplace** uses the Gauss–Newton Fisher plus the prior's Hessian, and ignores the prior's truncation.
 
@@ -854,7 +860,133 @@ Written while the table builds. Everything is tested on the a = 0.94, i = 60° v
 
     - Truths above / below 1.96 sd: spin 4 / 3, i 1 / 2, θ_g 6 / 3, so the pre-set criterion (≥ 12 above and ≤ 5 below) is not met. Fit z −2.65 to 2.33.
     - **Conclusion: the one-sided excess in the first amplitude run was a fluctuation.** Pooled over both runs (400 datasets, same bands recomputed for n = 400): rank p 0.534–0.834; 68% coverage 0.665–0.672 (band 0.602–0.752); 95% coverage 0.930–0.950 (band 0.912–0.980). PASS.
+  - **NUTS check on 8 datasets of the first amplitude run** (`nuts-check-patch-amplitude.json`; 6 with all three ranks in the top bin, 2 controls with θ_g < 2.5; 2 chains × (200 + 400)):
+    - Away from the prior's spin edges NUTS agrees with Laplace. On #149, #61 and #116 (spin ≥ 6.2 sd from either edge): mean − MAP ≤ 0.05 sd, sd ratio 0.89–1.05, the truth's quantiles within 0.012 of Laplace's, R-hat ≤ 1.014, 0–1 divergences. The posterior itself excludes those truths, consistent with the run's excess being a fluctuation of the data, not an approximation error.
+    - **NUTS fails near the spin edge of the patch** (a ∈ [0.9276, 0.9503], about 30 Laplace sd wide):
+
+      | dataset | spin's distance to the nearest edge | divergences | R-hat max | ESS min |
+      |---|---|---|---|---|
+      | #0 | 1.0 sd | 39 | 1.222 | 52 |
+      | #150 | 2.1 sd | 8 | 1.031 | 77 |
+      | #95 | 2.4 sd | 64 | 2.207 | 11 |
+      | #16 | 3.4 sd | 36 | 1.081 | 48 |
+      | #83 | 4.3 sd | 2 | 1.020 | 316 |
+
+      θ_g is ≥ 6.5 sd from its edge on all of them, so the θ_g edge is not the cause. My first reading, which blamed it, was wrong.
+    - **Likely cause:** the posterior is a thin ridge (a, i, θ_g errors 0.86–0.99 correlated). Where it meets the hard spin bound, the logistic map bends it in z, and the affine whitening from the Laplace fit at the MAP cannot remove a bend.
+    - **Consequence:** the Laplace SBC is unaffected, since its draws are truncated at the bound and the run passes. But NUTS results near a prior edge are not trustworthy as configured. The full table's inclination edges (7.5°, 62.5°) and spin edges are artificial bounds where real posteriors can sit.
+    - **Running:** #0 and #95 again with 1,000 warm-up steps, target acceptance 0.95 and tree depth 10 (`nuts-check-patch-amplitude-edge.json`).
   - **Complex visibilities with independent starts: the leak did not matter** (`sbc-laplace-patch-visibility-noleak.json`, 4,950 s). All 200 MAPs equal run 2's: −log posterior within 1.1e-11, parameters within 0.0000 sd. The report is identical: PASS, fit z −2.22 to 2.39.
+
+## Step 8 progress (2026-11-27): the flux-scale correction and information curves on the patch
+
+**A modelling bug, found while writing the step 9 simulator and fixed: C API version 2.**
+- The stated model was "total flux known". C API version 1 instead fixed the flux scale A at its value at the truth, so the model's total flux A θ_g² f0(a, i) varied with θ during a fit.
+- The unit image's zero-spacing flux depends strongly on spin (d ln f0 / da = −8.0 at a = 0.94, i = 60°), so a fixed A told the fit the truth's spin through the overall amplitude.
+- **Version 2** (`native/src/infer_capi.cpp`, `eval_flux`) holds the total flux at flux_jy for every θ: A(θ) = flux_jy / f0(θ), and each Jacobian column gains −V ∂ln f0/∂θ_k. The synthetic data at the truth are unchanged; only the fitted model changes.
+- **Effect on the Fisher widths** (complex visibilities, 0.6 Jy, 1%): sd(a) 2.4–3.5× wider and sd(θ_g) 1.6–1.9× wider at θ_g = 1.8, 3.8 and 5.5; sd(i) and sd(PA) within 0.74–1.19×. Closure phases and log closure amplitudes are unchanged, as they must be: closures do not depend on the flux scale.
+- **What it invalidates:** the patch SBC runs above (`sbc-laplace-patch-*.json`, API version 1) tested a self-consistent but wrong model. Data and fit shared the same A, so they passed, but the widths they calibrated were too narrow in spin and θ_g for the products that see the flux scale. All four products are being rerun with version 2 (`sbc-laplace-patch-v2-*.json`). The NUTS checks above were also run on version 1.
+
+**Tests** (`inference/tests/test_simulate.py`, 4 tests, all pass; the whole fast suite, 41 tests, passes on version 2):
+
+| Check | Result | Tolerance |
+| --- | --- | --- |
+| Simulator vs Problem at the truth: uv, V, σ, A | identical; ≤ 1e-14 relative | 1e-14 |
+| Model total flux at 5 prior draws | 0.6 Jy, imaginary part 0 | 1e-12 |
+| Simulator Jacobian (with A(θ)) vs central differences | 1.3e-10 … 4.2e-9 relative | 1e-6 |
+| C API gradient off the truth vs central differences of its loss | within 1e-5 | 1e-5 |
+| C API loss off the truth: version 2 / the flux-known model / A held fixed | 0.459337 / 0.459337 / 1.213785 | equal to the flux-known model to 1e-9 |
+
+**Information curves** (`inference/raymarcher_infer/info.py`, `inference/scripts/information_curves.py`):
+- The expected posterior sd is the Laplace sd at noiseless data: (Gauss–Newton Fisher + the prior's Hessian)⁻¹. At zero residual the Gauss–Newton Fisher is the exact Hessian. The version 2 SBC reruns test this width.
+- EHT 2017 M87 coverage on 2017-04-11, thermal SNR cut 3, at a = 0.94, i = 60°, PA 0.4 rad, on the a = 0.94 patch.
+- **Labelled idealisation:** the emission model is known exactly, the total flux is known, and there are no station gains for the visibility and amplitude products. These widths are lower bounds on what real data would give. The emission-model part is what the misspecification test measures.
+- Output: `validation/results/information-curves-patch.json`, figure `docs/phase-4/information-curves-patch.png`. 1 s for all 272 points on one CPU thread.
+
+`inference/tests/test_info.py` (6 tests, all pass):
+
+| Check | Result | Tolerance |
+| --- | --- | --- |
+| Thermal only, no SNR cut: sd(0.6 Jy) / sd(1.2 Jy), four products | 2.000000000 for every parameter; correlations unchanged | 2 ± 1e-8; 1e-8 |
+| 1% budget: sd gain from 10× the flux (complex visibilities) | 1.42–1.51 | between 1 and 3 (the budget caps the SNR at 100) |
+| Prior only adds information | yes | — |
+
+**Results** (sd at 0.6 Jy and a 1% budget unless stated; version 2):
+
+| product | sd(a) | sd(i) | sd(θ_g) | sd(PA) |
+| --- | --- | --- | --- | --- |
+| complex visibilities | 7.04e-4 | 0.023° | 0.0052 µas/M | 0.015° |
+| amplitudes | 1.23e-3 | 0.086° | 0.0066 µas/M | 0.100° |
+| closure phases | 2.34e-3 | 0.320° | 0.0212 µas/M | 0.077° |
+| log closure amplitudes | 2.61e-3 | 0.250° | 0.0153 µas/M | 0.171° |
+
+- **The systematic budget, not the flux, limits the widths.**
+  - With the 1% budget, the widths stop shrinking above about 1 Jy: from 0.05 to 5 Jy, sd(a) falls only 8.3× for complex visibilities, against 100× thermal only (where every width falls as 1/flux).
+  - At 0.6 Jy, going from a 0.1% to a 10% budget widens sd(a) 14.2× for complex visibilities, 18.2× for amplitudes, 13.3× for closure phases and 9.3× for log closure amplitudes.
+- **Closure-only data are 3.3–3.7× wider** than complex visibilities in spin (2.3–2.6e-3 against 7.0e-4) and 11–14× in inclination. At a 10% budget or below 0.1 Jy, closure-only widths exceed half the patch (hollow markers in the figure), so those points are only local statements.
+- **Resolution** (θ_g from 1.6 to 5.8 µas/M at fixed total flux, equivalent to scaling the baselines): a larger ring narrows sd(a) 2.1× for complex visibilities, 2.6× for amplitudes, 7.3× for closure phases and 3.4× for log closure amplitudes. The bumps in the closure curves follow the ring's visibility nulls crossing the fixed baselines.
+- **Still to do for the curves:** the inclination dependence and the spin dependence across 0.01–0.99 need the full table, and will be rerun on it.
+
+## Step 9 progress (2026-11-27): a feasibility prototype, global vs local amortisation
+
+**Simulator** (`inference/raymarcher_infer/simulate.py`): EHT 2017 M87 data on a fixed baseline set (those with thermal SNR ≥ 3 at the patch centre, 837 visibilities), reproducing `Problem`'s data model exactly (`tests/test_simulate.py`), with ∂x/∂θ for gradient-augmented training. 48 ms per simulation on one CPU thread. MODELLING CHOICE: the baseline set does not move with θ.
+
+**Prototype** (`inference/scripts/npe_prototype.py`): neural posterior estimation with a conditional neural spline flow (zuko 1.6.0; 5 transforms, hidden 128 × 128) on an MLP embedding (1,674 → 512 → 256 → 64) of the visibilities in reference-σ units. Complex visibilities, 0.6 Jy, 1% budget, C API version 2. 50,000 simulations (6–7 min on 10 processes), Adam 1e-3, 60 epochs (5–6 min, torch CPU), best validation epoch kept. Tested on 200 held-out simulations: the flow's sd against the Fisher sd at the truth, and SBC ranks among 199 draws.
+
+| mode | prior | prior width / Fisher sd (a, i, θ_g, PA) | flow sd / Fisher sd, median | 95% coverage (band 0.895–0.99) | SBC |
+|---|---|---|---|---|---|
+| global | the patch prior | 32, 328, 863, 23,684 | 4.6, 6.1, 4.6, 17.6 | 0.865, 0.930, 0.875, 0.980 | FAIL |
+| local | uniform box ±8 Fisher sd around the patch centre | 16 each | 0.89, 0.97, 0.90, 0.92 | 0.905, 0.885, 0.930, 0.890 | FAIL |
+
+`validation/results/npe-prototype-global.json`, `npe-prototype-local.json`.
+
+- **Global amortisation does not work for data this precise.** The posterior is 32× to 24,000× narrower than even the patch prior. With 50,000 simulations the flow is 5–18× too wide and still miscalibrated (spin and θ_g coverage 0.865–0.875, rank p ≤ 0.001). Over the full table's prior the gap is 40× larger in spin.
+- **Local amortisation gets the widths right** (0.89–0.97 of Fisher) but is slightly overconfident (95% coverage 0.885–0.93). Its training was unstable: the validation loss was best early (−3.88) and then rose to +24.4 while the training loss kept falling. So the kept checkpoint is under-trained, which is a fixable training problem, not a limit of the method.
+- **Consequence for step 9 (a design decision, labelled):** amortised inference here means amortising within a truncated region around the data's posterior (truncated sequential NPE, Deistler et al. 2022), found by the MAP fit or a first coarse round. It cannot be one network over the whole prior. The SBC of a truncated posterior is valid inside the truncation region.
+- **Next:** stabilise the training (lower learning rate, gradient clipping, early stopping), add the gradient-augmented loss of amendment 5 (the simulator's ∂x/∂θ gives the joint score), measure the simulation saving, then SBC on ≥ 10⁴ test sets plus TARP.
+
+## Handoff (2026-11-30): state of every run, and what is left
+
+Everything below stopped at 2026-11-27 17:06, when the user signed out and the PC slept (winlogon 7002 and 187, then Kernel-Power 42; an nvlddmkm 153 a few seconds before, as at every sign-out). Nothing is running. Caches live in `native/build/diag` (git-ignored), so each run resumes or restarts from there.
+
+**Interrupted runs and how to resume them:**
+
+| run | state at the stop | resume |
+|---|---|---|
+| Full emulator table | 333 of 920 nodes cached in `native/build/diag/nodes-table-125-25` | Start `native/build/diag/run-table-build.ps1` (PowerShell, hidden window); it copies `raymarcher.exe` to a private `raymarcher-table.exe` and resumes from the cache. About 587 × 160 s ≈ 26 h with the GPU otherwise idle. Output: `native/build/diag/emulator-table-125-25.bin`. Rename the old `table-build.log` and `table-build-attempt1.txt` first (earlier runs are kept as `-run2`, `-run3`). |
+| Misspecification patch, model 1 | 10 of 16 nodes cached in `nodes-verify-125-25-em1` | `RM_EMISSION_MODEL=1 native/build/Release/raymarcher.exe --emulator-patch-model 1 --out native/build/diag`, then the same with 2 (model 2 not started). Each node about 160 s alone. |
+| Patch SBC reruns on C API version 2 | visibility 170/200, amplitude 160/200, closure phases 140/200, log closure amplitudes 140/200; no JSON written (the script writes only at the end) | `inference/.venv/Scripts/python inference/scripts/sbc_laplace.py --emulator native/build/diag/emulator-verify-125-25.bin --product <p> --datasets 200 --out validation/results/sbc-laplace-patch-v2-<p.json>` for the four products (about 1.5–2 h each, all four in parallel). These replace the version 1 patch SBC results in "Step 8 progress (2026-11-24)", which tested the flux-scale bug's model. |
+| Local NPE experiment | 110,000 simulations with scores cached in `native/build/diag/npe-local-sims.npz` (744 MB); 4 of 6 variants done (below, from the log only); no JSON | `inference/.venv/Scripts/python inference/scripts/npe_local.py --emulator native/build/diag/emulator-verify-125-25.bin --out validation/results/npe-local-patch.json` reads the cache and retrains all six variants. |
+| NUTS edge check on version 2 | not started (the version 1 rerun was stopped when the DLL was rebuilt) | `inference/scripts/nuts_check.py` with `--warmup 1000 --target-accept 0.95 --max-tree-depth 10`, on datasets of the version 2 amplitude SBC run whose spin is within 4 sd of a patch edge. |
+
+**Local NPE, the 4 variants that finished** (log `native/build/diag/npe-local-run.txt`; 10,000 held-out sets; not yet in a result file):
+
+| training sims | score loss | epochs | held-out −log q | flow sd / Fisher sd | 95% coverage | TARP max error | SBC |
+|---|---|---|---|---|---|---|---|
+| 10,000 | no | 22 | −23.148 | 0.84–1.01 | 0.862–0.890 | 0.060 | FAIL |
+| 10,000 | yes | 35 | −23.359 | 0.79–0.90 | 0.853–0.866 | 0.071 | FAIL |
+| 30,000 | no | 18 | −24.180 | 0.90–0.97 | 0.923–0.929 | 0.024 | FAIL |
+| 30,000 | yes | 40 | −24.451 | 0.80–0.84 | 0.887–0.900 | 0.045 | FAIL |
+
+- **Every variant is overconfident**, and the n = 10,000 SBC bands detect even 0.92–0.93 at 95% (rank p < 0.001 throughout).
+- **The score loss improves the held-out −log q** (by 0.21 at 10k and 0.27 at 30k) but narrows the flows by about 10% and worsens the coverage. Its weight (typical size matched to the likelihood loss) is probably too high. A smaller weight, or ensembles of flows, is the next thing to try.
+- The 100k variants and a passing configuration are still open.
+
+**What is left of Phase 4** (amendments 7–9: gate 2 on interferometric data, step 10 deferred):
+1. **Finish the table** (above), then check it at random points against direct runs, including low spin, a > 0.98, inclinations near 10° and 60°, and edge cells.
+2. **Gate 2:** SBC on the full table, four products, ≥ 200 prior draws each, C API version 2 (`sbc_laplace.py --emulator native/build/diag/emulator-table-125-25.bin`). On the full prior the Laplace approximation is tested much harder, and NUTS near prior edges is known to struggle (step 8, NUTS check).
+3. **Information curves on the full table**: inclination and spin dependence (`information_curves.py` needs a scan over a and i added).
+4. **Misspecification:** finish both patches, then `inference/scripts/misspecification.py --data-emulator native/build/diag/emulator-verify-125-25-em<n>.bin --fit-emulator <the model-0 patch, or better the full table>`. On the patch the biases can run into its edges, and the script flags fits on the range edge.
+5. **Step 9:** a passing local NPE (see above), then local amortisation around fits on the full table, SBC on ≥ 10⁴ sets plus TARP, and the simulation saving of the score loss.
+6. **Step 11 (publish):** verification-page sections, essay chapter 7 with an in-browser fit, README. Not started.
+7. **Step 12 (benchmarks):** gradient cost against a plain render (symbolic vs dual, fp32 vs fp64), registers and occupancy, rays/s, NUTS samples/min. Not started; needs the GPU free.
+
+**Things that cost time this phase:**
+- **Signing out kills every run,** the restart launcher included. Check the System log for winlogon 7002 and 187 before suspecting a crash.
+- **`raymarcher_infer.dll` is locked while any Python process has loaded it.** Stop the runs before rebuilding.
+- **The table build runs a private copy of the executable,** so rebuilding the project does not disturb it. But the kernel sources (`native/kernels`, `native/src/rm/*.h`) are re-read whenever a new module compiles. Keep model 0 of `rm/emission.h` unchanged.
+- **Bash heredocs with `\n` in C++ string literals get mangled.** Use the editor tools for text with backslashes.
+- **The C API is at version 2** (`_lib.API_VERSION`). Results from before 2026-11-27 used version 1's fixed flux scale.
 
 ## Open questions
 

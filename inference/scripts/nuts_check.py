@@ -32,6 +32,8 @@ def main():
     ap.add_argument("--index", type=int, nargs="+", required=True)
     ap.add_argument("--warmup", type=int, default=200)
     ap.add_argument("--draws", type=int, default=400)
+    ap.add_argument("--target-accept", type=float, default=0.8)
+    ap.add_argument("--max-tree-depth", type=int, default=8)
     ap.add_argument("--out")
     args = ap.parse_args()
     d = json.loads(Path(args.run).read_text())
@@ -48,7 +50,8 @@ def main():
         fit = ri.map_fit(p, prior, starts=np.array(r["map"])[None, :])
         lap = ri.laplace(p, prior, fit.theta)
         t0 = time.perf_counter()
-        s = ri.nuts(p, prior, lap, chains=2, warmup=args.warmup, draws=args.draws, seed=1000 + k)
+        s = ri.nuts(p, prior, lap, chains=2, warmup=args.warmup, draws=args.draws, seed=1000 + k,
+                    target_accept=args.target_accept, max_tree_depth=args.max_tree_depth)
         c = s.centred(lap.mean[3]).reshape(-1, 4)
         t = truth.copy()
         t[3] = lap.mean[3] + ri.wrap_pa(t[3] - lap.mean[3], period)
@@ -74,6 +77,7 @@ def main():
     if args.out:
         Path(args.out).write_text(json.dumps({"run": Path(args.run).name, "emulator": Path(args.emulator).name,
                                               "warmup": args.warmup, "draws": args.draws, "chains": 2,
+                                              "target_accept": args.target_accept, "max_tree_depth": args.max_tree_depth,
                                               "hardware": "one CPU thread (C API), Windows 11", "datasets": out}, indent=1))
 
 

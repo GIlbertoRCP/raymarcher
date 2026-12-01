@@ -34,6 +34,8 @@ int run_sample_budget(NvrtcTracer& tracer, const std::vector<CatalogEntry>& cata
 int run_emulator_spacing(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& save_dir);
 /** Phase 4 step 7: the saved 2.5 deg emulator at mid-cell test points (--emulator-midcell [--out dir]). */
 int run_emulator_midcell(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& dir, bool axes = false);
+/** Phase 4 step 8: the verify patch built with emission model n (RM_EMISSION_MODEL=n --emulator-patch-model n [--out dir]). */
+int run_emulator_patch(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& dir, int emission_model);
 /** Phase 4 step 7: the full (a, i) emulator table, resumable (--emulator-build [--out dir]). */
 int run_emulator_build(NvrtcTracer& tracer, const std::vector<CatalogEntry>& catalog, const std::string& dir);
 /** Phase 4 step 7: the patch densified in both directions vs the mean of two direct runs (--emulator-verify [--out dir]). */

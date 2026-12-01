@@ -946,6 +946,7 @@ int main(int argc, char** argv) {
        method_speed = false, emulator_probe = false,
        emulator_check = false, sample_budget = false,
        emulator_spacing = false, emulator_midcell = false, emulator_scan = false, emulator_axes = false, emulator_scan_spin = false, emulator_verify = false, emulator_verify_low = false, emulator_verify_high = false, emulator_build = false;
+  int emulator_patch_model = 0;
   std::string bench_out = "benchmark_report.json";
   std::string render_scene;
   bool out_given = false;
@@ -979,6 +980,7 @@ int main(int argc, char** argv) {
     else if (a == "--emulator-verify-low") emulator_verify_low = true;
     else if (a == "--emulator-verify-high") emulator_verify_high = true;
     else if (a == "--emulator-build") emulator_build = true;
+    else if (a == "--emulator-patch-model" && next()) emulator_patch_model = std::atoi(argv[++i]);
     else if (a == "--out" && next()) {
       bench_out = argv[++i];
       out_given = true;
@@ -1047,6 +1049,7 @@ int main(int argc, char** argv) {
     if (sample_budget) return run_sample_budget(tracer, catalog);
     if (emulator_spacing) return run_emulator_spacing(tracer, catalog, out_given ? bench_out : ".");
     if (emulator_build) return run_emulator_build(tracer, catalog, out_given ? bench_out : ".");
+    if (emulator_patch_model) return run_emulator_patch(tracer, catalog, out_given ? bench_out : ".", emulator_patch_model);
     if (emulator_verify) return run_emulator_verify(tracer, catalog, out_given ? bench_out : ".");
     if (emulator_verify_low) return run_emulator_verify(tracer, catalog, out_given ? bench_out : ".", 0.5, 30);
     if (emulator_verify_high) return run_emulator_verify(tracer, catalog, out_given ? bench_out : ".", 0.98, 20);

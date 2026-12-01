@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-API_VERSION = 1
+API_VERSION = 2
 
 _REPO = Path(__file__).resolve().parents[2]
 

@@ -2,12 +2,16 @@
 // through ctypes. CPU only: it evaluates a saved (a, i) emulator (obs::Emulator, built on the GPU by raymarcher
 // --emulator-build) and the data-domain losses of obs.h, so Python needs neither CUDA nor the tracer.
 //
-// Parameters are theta = (a, i [rad], theta_g [uas per M], PA [rad, the convention of obs.h]); the flux scale A is fixed
-// per problem from the total flux at the truth (a labelled choice: total flux known). No exception crosses the C
-// boundary: every function reports failure through its return value and an error string.
+// Parameters are theta = (a, i [rad], theta_g [uas per M], PA [rad, the convention of obs.h]). The total flux is known (a
+// labelled choice): the model's zero-spacing flux is flux_jy at every theta, so the flux scale is A(theta) = flux_jy /
+// f0(theta), f0 the emulator's zero-spacing visibility at A = 1, and the Jacobian carries A's dependence on theta.
+// (API version 1 fixed A at its value at the truth instead. Because f0 depends strongly on spin, d ln f0 / da ~ -8 at
+// a = 0.94, a fixed A told the fit about the truth's spin through the overall amplitude; version 2 removes that.)
+// No exception crosses the C boundary: every function reports failure through its return value and an error string.
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <random>
 #include <string>
 #include <vector>
@@ -36,7 +40,8 @@ struct Problem {
   obs::ClosureSets cs;
   std::vector<double> uv;
   std::vector<obs::cplx> D;
-  double A = 1;
+  double A = 1;        // the flux scale at the truth (informational; the loss uses A(theta))
+  double flux = 0.6;   // total flux, Jy
   double truth[4] = {0, 0, 0, 0};
 };
 
@@ -49,13 +54,32 @@ bool eval(const obs::Emulator& em, const double* th, double A, const std::vector
   return em.eval(th[0], th[1], obs::Geometry{th[2], th[3], A}, uv, VJ);
 }
 
+/**
+ * VJ at theta with the total flux fixed: A(theta) = flux / f0(theta), and d/dtheta_k V gains -V d ln f0 / dtheta_k
+ * (f0 is real: the zero-spacing visibility of a real image). *A_out receives A(theta) if non-null.
+ */
+bool eval_flux(const obs::Emulator& em, const double* th, double flux, const std::vector<double>& uv, std::vector<obs::cplx>& VJ,
+               double* A_out = nullptr) {
+  std::vector<obs::cplx> F0;
+  if (!eval(em, th, 1, {0, 0}, F0)) return false;
+  const double f0 = F0[0].real();
+  if (!(f0 > 0)) throw std::runtime_error("non-positive zero-spacing flux");
+  const double A = flux / f0;
+  if (A_out) *A_out = A;
+  if (!eval(em, th, A, uv, VJ)) return false;
+  const size_t n = VJ.size() / 5;
+  for (size_t m = 0; m < n; m++)
+    for (int k = 1; k < 5; k++) VJ[5 * m + k] -= VJ[5 * m] * (F0[k].real() / f0);
+  return true;
+}
+
 }  // namespace
 
 /** The last error message on this thread ("" if none). */
 RM_API const char* rm_last_error() { return g_error.c_str(); }
 
 /** Version of this API; bump on any signature change. */
-RM_API int rm_api_version() { return 1; }
+RM_API int rm_api_version() { return 2; }
 
 RM_API void* rm_emulator_load(const char* path) {
   try {
@@ -123,15 +147,10 @@ RM_API void* rm_problem_create(void* emh, int product, const double* truth, doub
     obs::TrackOptions to;
     to.jd0 = obs::julian_date(2017, 4, 11);
     const obs::Coverage all = obs::uv_tracks(obs::eht2017(), obs::m87(), to);
-    std::vector<obs::cplx> V0;
-    if (!eval(*p->em, truth, 1, {0, 0}, V0)) {
-      fail("truth outside the emulator's range");
-      return nullptr;
-    }
-    p->A = flux_jy / V0[0].real();
+    p->flux = flux_jy;
     std::vector<obs::cplx> VJ;
-    if (!eval(*p->em, truth, p->A, all.uv(), VJ)) {
-      fail("truth outside the emulator's q grid");
+    if (!eval_flux(*p->em, truth, flux_jy, all.uv(), VJ, &p->A)) {
+      fail("truth outside the emulator's range or q grid");
       return nullptr;
     }
     obs::Coverage th = all;
@@ -209,7 +228,7 @@ RM_API int rm_problem_loss(void* h, const double* theta, double* L, double* grad
     if (!h) return fail("null problem");
     const Problem& p = *static_cast<Problem*>(h);
     std::vector<obs::cplx> VJ;
-    if (!eval(*p.em, theta, p.A, p.uv, VJ)) {
+    if (!eval_flux(*p.em, theta, p.flux, p.uv, VJ)) {
       *L = std::numeric_limits<double>::infinity();
       return 1;
     }
