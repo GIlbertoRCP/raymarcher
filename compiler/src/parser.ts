@@ -44,6 +44,12 @@ export interface DiskSpec {
   outer: number;
 }
 
+export interface ExitSpec {
+  /** Node whose value is negative inside this exit region. */
+  condition: number;
+  label: string;
+}
+
 export interface ParsedMetric {
   name: string;
   description: string;
@@ -54,6 +60,8 @@ export interface ParsedMetric {
   g: number[];
   /** Node whose value is negative inside the capture region, or null. */
   horizon: number | null;
+  /** Exit regions (e.g. the far universe of a wormhole), in declaration order. */
+  exits: ExitSpec[];
   disk: DiskSpec | null;
   scale: number;
 }
@@ -254,6 +262,7 @@ export function parseMetric(source: string): ParsedMetric {
     graph,
     g: new Array(16).fill(graph.num(0)),
     horizon: null,
+    exits: [],
     disk: null,
     scale: graph.num(1),
   };
@@ -348,6 +357,20 @@ export function parseMetric(source: string): ParsedMetric {
         p.op(opTok.v);
         const rhs = p.expr();
         result.horizon = opTok.v.startsWith('<') ? graph.sub(lhs, rhs) : graph.sub(rhs, lhs);
+        break;
+      }
+      case 'exit': {
+        needCoords();
+        const lhs = p.expr();
+        const opTok = p.peek();
+        if (opTok?.t !== 'op' || !['<', '>', '<=', '>='].includes(opTok.v)) {
+          throw new MetricSyntaxError("Expected '<' or '>'", line, opTok?.col ?? keywordTok.col);
+        }
+        p.op(opTok.v);
+        const rhs = p.expr();
+        const label = p.peek()?.t === 'str' ? p.str() : `exit ${result.exits.length + 1}`;
+        const condition = opTok.v.startsWith('<') ? graph.sub(lhs, rhs) : graph.sub(rhs, lhs);
+        result.exits.push({ condition, label });
         break;
       }
       case 'disk': {

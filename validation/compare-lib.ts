@@ -1,7 +1,7 @@
 // Measurements for comparing two renders of the same scene (validation/compare.ts).
-// Fate codes: 0 escaped, 1 captured, 2 disk, 3 unfinished.
+// Fate codes: 0 escaped, 1 captured, 2 disk, 3 unfinished, 4+ exit.
 
-export const FATE_NAMES = ['escaped', 'captured', 'disk', 'unfinished'] as const;
+export const FATE_NAMES = ['escaped', 'captured', 'disk', 'unfinished', 'exit'] as const;
 export const CAPTURED = 1;
 
 /**
@@ -46,7 +46,7 @@ export function fateAgreement(a: Uint8Array, b: Uint8Array, width: number, heigh
   const confusion = FATE_NAMES.map(() => FATE_NAMES.map(() => 0));
   let same = 0, interior = 0, interiorSame = 0;
   for (let i = 0; i < a.length; i++) {
-    confusion[Math.min(a[i], 3)][Math.min(b[i], 3)]++;
+    confusion[Math.min(a[i], FATE_NAMES.length - 1)][Math.min(b[i], FATE_NAMES.length - 1)]++;
     const eq = a[i] === b[i];
     if (eq) same++;
     if (!mask[i]) {

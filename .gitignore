@@ -52,3 +52,7 @@ validation/out/
 inference/.venv/
 __pycache__/
 .pytest_cache/
+
+# Redundant heatmap PNG sets (validation.html only loads cross-backend/*.png)
+validation/results/fastmath-vs-webgpu/
+validation/results/fp32-vs-fp64/

@@ -62,8 +62,12 @@ find_package(OpenGL REQUIRED)
 
 add_executable(raymarcher
     src/main.cpp
+    src/headless.cpp
     src/nvrtc_tracer.cpp
     src/validate.cpp
+    src/validate_physics.cpp
+    src/validate_gradients.cpp
+    src/validate_obs.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp

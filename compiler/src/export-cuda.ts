@@ -24,6 +24,7 @@ export interface CatalogEntry {
   header: string;
   hasHorizon: boolean;
   hasDisk: boolean;
+  exits: string[];
   params: { name: string; label: string; value: number; min: number; max: number }[];
 }
 
@@ -162,6 +163,7 @@ export function exportCuda(sources: Record<string, string>): Map<string, string>
       header,
       hasHorizon: metric.horizon !== null,
       hasDisk: metric.disk !== null,
+      exits: metric.exits.map(e => e.label),
       params: metric.params.map(({ name, label, value, min, max }) => ({ name, label, value, min, max })),
     });
     fixtures.push(fixtureFor(id, metric));

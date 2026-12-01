@@ -189,3 +189,66 @@ describe('Reissner–Nordström', () => {
     }
   });
 });
+
+/** Complete elliptic integral of the first kind K(k) via the arithmetic-geometric mean. */
+function ellipticK(k: number): number {
+  let a = 1;
+  let b = Math.sqrt(1 - k * k);
+  for (let i = 0; i < 20 && Math.abs(a - b) > 1e-15; i++) {
+    const nextA = 0.5 * (a + b);
+    const nextB = Math.sqrt(a * b);
+    a = nextA;
+    b = nextB;
+  }
+  return Math.PI / (2 * a);
+}
+
+describe('Ellis–Bronnikov wormhole', () => {
+  const a = 1.5;
+  const st = spacetime(catalog['ellis-wormhole'], { a });
+
+  it('crosses to the other universe for b < a and returns for b > a', () => {
+    const D = 2000 * a;
+    const inside = st.trace(cameraRay(st, [D, 0.99 * a, 0], [-1, 0, 0]), { stepFraction: 0.005 });
+    const outside = st.trace(cameraRay(st, [D, 1.01 * a, 0], [-1, 0, 0]), { stepFraction: 0.005 });
+    expect(inside.fate).toBe('exit');
+    expect(inside.exitIndex).toBe(0);
+    expect(inside.maxConstraintError).toBeLessThan(1e-8);
+    expect(outside.fate).toBe('escaped');
+    expect(outside.exitIndex).toBe(-1);
+    expect(outside.maxConstraintError).toBeLessThan(1e-8);
+
+    // Bisect the critical impact parameter: must match the throat radius a.
+    let lo = 0.99 * a;
+    let hi = 1.01 * a;
+    for (let i = 0; i < 24; i++) {
+      const mid = 0.5 * (lo + hi);
+      const r = st.trace(cameraRay(st, [D, mid, 0], [-1, 0, 0]), { stepFraction: 0.005 });
+      if (r.fate === 'exit') lo = mid;
+      else hi = mid;
+    }
+    const bCrit = 0.5 * (lo + hi);
+    expect(Math.abs(bCrit - a) / a).toBeLessThan(1e-6);
+  });
+
+  it('matches the exact elliptic-integral deflection 2 K(a/b) - pi across weak and strong fields', () => {
+    // Nakajima & Asada (2012): alpha(b) = 2 K(a/b) - pi for the massless Ellis wormhole.
+    const D = 4000 * a;
+    for (const ratio of [1.2, 2, 5, 10]) {
+      const b = ratio * a;
+      const res = st.trace(cameraRay(st, [D, b, 0], [-1, 0, 0]), {
+        stepFraction: 0.002,
+        escapeRadius: 1.01 * D,
+      });
+      expect(res.fate).toBe('escaped');
+      expect(res.maxConstraintError).toBeLessThan(1e-9);
+      const dy = new Float64Array(8);
+      st.derivative(res.state, dy);
+      // Initial direction is (-1, 0, 0); deflection bends the ray toward -y (angle pi + alpha).
+      const angle = Math.atan2(-dy[2], -dy[1]);
+      const measured = angle < 0 ? angle + 2 * Math.PI : angle;
+      const exact = 2 * ellipticK(a / b) - Math.PI;
+      expect(Math.abs(measured - exact) / exact, `b = ${ratio} a`).toBeLessThan(2e-3);
+    }
+  });
+});

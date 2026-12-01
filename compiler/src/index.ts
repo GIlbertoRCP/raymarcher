@@ -1,5 +1,5 @@
 export { compileMetric, type CompiledMetric } from './compile.ts';
-export { parseMetric, MetricSyntaxError, type ParamSpec, type ParsedMetric } from './parser.ts';
+export { parseMetric, MetricSyntaxError, type ExitSpec, type ParamSpec, type ParsedMetric } from './parser.ts';
 export { compileToJs, type JsMetric } from './backend-js.ts';
 export { Spacetime, invert4, dot4, lower, type RayResult, type Vec3, type Vec4 } from './geodesic.ts';
 export { compileToWgsl, MAX_PARAMS } from './backend-wgsl.ts';
@@ -9,3 +9,4 @@ export { compileJvpToJs, metricTangent, jvpStats, type JsMetricJvp, type MetricT
 export { differentiate, differentiateParam, directional } from './diff.ts';
 export { TangentSpacetime, CAMERA_INPUTS, type RayInputs, type TangentRay, type TangentTraceOptions } from './tangent-geodesic.ts';
 export { ImageModel, thinDisk, stratifiedSamples, observe, pixelCentres, type EmissionModel, type Samples, type SampleIntensities, type ObservedImageSpec, type ObservedImage } from './image-model.ts';
+export { KerrInverseProblem, DEFAULT_INVERSE_CONFIG, type InverseConfig, type InverseEval, type InverseStepResult } from './inverse.ts';

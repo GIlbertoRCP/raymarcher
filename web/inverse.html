@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Inverse Fit · Raymarcher</title>
+  <meta name="description" content="Differentiable black-hole rendering in the browser: recovering Kerr spin and inclination from a target image via forward-mode automatic differentiation through curved-spacetime geodesics.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@400;500;600;700&family=Spectral:ital,wght@0,400;1,400;1,500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/src/inverse.css">
+</head>
+<body>
+  <header class="masthead">
+    <p class="imprint"><a href="./"><strong>Raymarcher</strong></a> <span>Field atlas of curved spacetime</span></p>
+    <nav aria-label="Atlas">
+      <a href="./">Plates</a>
+      <a href="./inverse.html" aria-current="page">Inverse fit</a>
+      <a href="./validation.html">Verification</a>
+    </nav>
+  </header>
+
+  <main class="document">
+    <section class="opening">
+      <h1>Differentiable Kerr Inverse Fit</h1>
+      <p class="lead">
+        Given a beam-convolved target image of a spinning black hole, recover its dimensionless spin <em>a</em> and observer inclination <em>i</em> from an arbitrary starting guess. Every iteration differentiates Hamilton's geodesic equations in forward-mode AD (exact <code>∂I/∂a</code> and <code>∂I/∂i</code> in double precision, running live in a Web Worker) and takes a damped Gauss–Newton step.
+      </p>
+      <p class="lead-note" id="status-note">Initialising differentiable Kerr renderer…</p>
+    </section>
+
+    <section class="controls-bar" aria-label="Fit controls">
+      <div class="control-group">
+        <h2>Presets</h2>
+        <div class="preset-row" id="presets">
+          <button type="button" class="btn-chip" data-ta="0.85" data-ti="65" data-sa="0.25" data-si="42">Rapid spin (0.85, 65°)</button>
+          <button type="button" class="btn-chip" data-ta="0.50" data-ti="45" data-sa="0.88" data-si="72">Moderate spin (0.50, 45°)</button>
+          <button type="button" class="btn-chip" data-ta="0.92" data-ti="75" data-sa="0.20" data-si="35">Near-extremal (0.92, 75°)</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <h2>Target (ground truth)</h2>
+        <label class="slider">
+          <span class="slider-label">True spin a* <output id="true-a-out">0.85</output></span>
+          <input type="range" id="true-a" min="0.10" max="0.94" step="0.01" value="0.85">
+        </label>
+        <label class="slider">
+          <span class="slider-label">True inclination i* <output id="true-i-out">65°</output></span>
+          <input type="range" id="true-i" min="25" max="82" step="1" value="65">
+        </label>
+      </div>
+
+      <div class="control-group">
+        <h2>Initial guess</h2>
+        <label class="slider">
+          <span class="slider-label">Start spin a₀ <output id="start-a-out">0.25</output></span>
+          <input type="range" id="start-a" min="0.05" max="0.94" step="0.01" value="0.25">
+        </label>
+        <label class="slider">
+          <span class="slider-label">Start inclination i₀ <output id="start-i-out">42°</output></span>
+          <input type="range" id="start-i" min="20" max="82" step="1" value="42">
+        </label>
+      </div>
+
+      <div class="control-group actions-group">
+        <h2>Optimiser</h2>
+        <div class="action-row">
+          <button type="button" class="btn-primary" id="btn-run">Run fit</button>
+          <button type="button" class="btn-secondary" id="btn-step">Step</button>
+          <button type="button" class="btn-secondary" id="btn-stop" disabled>Stop</button>
+          <button type="button" class="btn-secondary" id="btn-reset">Reset</button>
+        </div>
+        <p class="note">24 × 24 px, 16 µas Gaussian beam, θ<sub>g</sub> = 3.8 µas/M, Hermite disk crossing.</p>
+      </div>
+    </section>
+
+    <section class="images-grid" aria-label="Rendered observations">
+      <figure class="img-card">
+        <canvas id="cv-target" width="240" height="240"></canvas>
+        <figcaption><strong>Target observation</strong> <span id="cap-target">a* = 0.85, i* = 65°</span></figcaption>
+      </figure>
+      <figure class="img-card">
+        <canvas id="cv-current" width="240" height="240"></canvas>
+        <figcaption><strong>Current estimate</strong> <span id="cap-current">a = 0.25, i = 42°</span></figcaption>
+      </figure>
+      <figure class="img-card">
+        <canvas id="cv-residual" width="240" height="240"></canvas>
+        <figcaption><strong>Residual |I − I*| (3×)</strong> <span id="cap-residual">—</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="plots-grid" aria-label="Convergence plots">
+      <figure class="plot-card">
+        <figcaption><strong>Loss convergence</strong> <span>log₁₀ L(a, i) vs. Levenberg–Marquardt iteration</span></figcaption>
+        <svg id="plot-loss" viewBox="0 0 460 240" role="img" aria-label="Log loss convergence plot"></svg>
+      </figure>
+      <figure class="plot-card">
+        <figcaption><strong>Parameter trajectory</strong> <span>(a, i) path from initial guess to target ★</span></figcaption>
+        <svg id="plot-traj" viewBox="0 0 460 240" role="img" aria-label="Parameter space trajectory plot"></svg>
+      </figure>
+    </section>
+
+    <section class="telemetry" aria-label="Iteration log">
+      <h2>Forward-mode AD ledger</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Iter</th>
+              <th>Spin â</th>
+              <th>|â − a*|</th>
+              <th>Inclination î</th>
+              <th>|î − i*|</th>
+              <th>Loss L</th>
+              <th>∂L/∂a</th>
+              <th>∂L/∂i (rad⁻¹)</th>
+              <th>Damping λ</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="ledger-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/src/inverse.ts"></script>
+</body>
+</html>

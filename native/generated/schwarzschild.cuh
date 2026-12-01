@@ -38,6 +38,7 @@ constexpr const char* NAME = "Schwarzschild";
 constexpr int PARAM_COUNT = 1;
 constexpr bool HAS_HORIZON = true;
 constexpr bool HAS_DISK = true;
+constexpr int EXIT_COUNT = 0;
 
 template <typename Real>
 RM_HD inline void metric_eval(const Real x[4], const Real* params, Real g[16], Real dg[64]) {
@@ -372,6 +373,13 @@ RM_HD inline Real horizon_value(const Real x[4], const Real* params) {
   const Real t45 = params[0] * Real(-2.02);
   const Real t46 = t13 + t45;
   return t46;
+}
+
+template <typename Real>
+RM_HD inline int exit_index(const Real x[4], const Real* params) {
+  (void)x;
+  (void)params;
+  return -1;
 }
 
 template <typename Real>
@@ -1012,10 +1020,13 @@ struct Metric {
   static constexpr int PARAM_COUNT = 1;
   static constexpr bool HAS_HORIZON = true;
   static constexpr bool HAS_DISK = true;
+  static constexpr int EXIT_COUNT = 0;
   template <typename Real>
   RM_HD static void eval(const Real x[4], const Real* p, Real g[16], Real dg[64]) { metric_eval(x, p, g, dg); }
   template <typename Real>
   RM_HD static Real rhs(const Real y[8], const Real* p, Real dy[8]) { return schwarzschild::geodesic_rhs(y, p, dy); }
+  template <typename Real>
+  RM_HD static int exit_index(const Real x[4], const Real* p) { return schwarzschild::exit_index(x, p); }
   template <typename Real>
   RM_HD static Real horizon_value(const Real x[4], const Real* p) { return schwarzschild::horizon_value(x, p); }
   template <typename Real>

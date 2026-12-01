@@ -55,7 +55,7 @@ export interface TangentTraceOptions {
   disk?: boolean;
 }
 
-export type Fate = 'captured' | 'escaped' | 'disk' | 'unfinished';
+export type Fate = 'captured' | 'escaped' | 'disk' | 'unfinished' | 'exit';
 
 export interface TangentRay {
   fate: Fate;
@@ -238,23 +238,33 @@ export class TangentSpacetime {
     const hermiteCrossing = options.crossing === 'hermite';
     const k5 = new Float64Array(8), s5 = new Float64Array(8 * P);
     const horizon = this.metric.horizon;
+    const exits = this.metric.exits;
     const diskFns = this.metric.disk;
 
     for (let step = 0; step < maxSteps; step++) {
       if (horizon && horizon(y, params) < 0) return done('captured', step);
+      for (let k = 0; k < exits.length; k++) {
+        if (exits[k].condition(y, params) < 0) return done('exit', step);
+      }
       const r = Math.hypot(y[1], y[2], y[3]);
       if (r > escapeRadius) return done('escaped', step);
-      let h = stepFraction * r;
-      // dh/dtheta: h = step_fraction * r unless clamped to min_step.
+
+      this.rhs(y, S, params, dParams, P, k1, s1, w);
+      if (!(Math.abs(k1[0]) < 1e4)) return done('captured', step);
+      const v = Math.hypot(k1[1], k1[2], k1[3]);
+      const vSafe = Math.max(v, 1e-12);
+      let h = (stepFraction * r) / vSafe;
+      // dh/dtheta: h = step_fraction * r / |dx/dlambda| unless clamped to min_step.
       if (h < minStep) {
         h = minStep;
         dh.fill(0);
       } else {
-        for (let d = 0; d < P; d++) dh[d] = (stepFraction * (y[1] * S[8 * d + 1] + y[2] * S[8 * d + 2] + y[3] * S[8 * d + 3])) / r;
+        for (let d = 0; d < P; d++) {
+          const dr = (y[1] * S[8 * d + 1] + y[2] * S[8 * d + 2] + y[3] * S[8 * d + 3]) / r;
+          const dv = v > 1e-12 ? (k1[1] * s1[8 * d + 1] + k1[2] * s1[8 * d + 2] + k1[3] * s1[8 * d + 3]) / v : 0;
+          dh[d] = (stepFraction * dr - h * dv) / vSafe;
+        }
       }
-
-      this.rhs(y, S, params, dParams, P, k1, s1, w);
-      if (!(Math.abs(k1[0]) < 1e4)) return done('captured', step);
       // Stage c: ty = y + c h kprev, tS = S + c (dh kprev + h sprev)
       const stage = (c: number, kp: Float64Array, sp: Float64Array) => {
         for (let i = 0; i < 8; i++) ty[i] = y[i] + c * h * kp[i];

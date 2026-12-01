@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 
+#include "ellis-wormhole.cuh"
 #include "kerr.cuh"
 #include "minkowski.cuh"
 #include "reissner-nordstrom.cuh"
@@ -93,11 +94,12 @@ static void test_generated_matches_js() {
     else if (id == "kerr") worst = max_metric_error<rm::kerr::Metric>(cases, tol);
     else if (id == "minkowski") worst = max_metric_error<rm::minkowski::Metric>(cases, tol);
     else if (id == "reissner-nordstrom") worst = max_metric_error<rm::reissner_nordstrom::Metric>(cases, tol);
+    else if (id == "ellis-wormhole") worst = max_metric_error<rm::ellis_wormhole::Metric>(cases, tol);
     CHECK(worst >= 0, "fixture has metric '%s' with no compiled-in header; add it to test_main.cpp", id.c_str());
     if (worst >= 0) std::printf("    %-18s %zu points, max relative difference %.2e (tolerance %.0e)\n", id.c_str(), cases.size(), worst, tol);
     metrics++;
   }
-  CHECK(metrics == 4, "expected 4 metrics in the fixture, found %d", metrics);
+  CHECK(metrics == 5, "expected 5 metrics in the fixture, found %d", metrics);
 }
 
 // --- Generated C++ JVPs vs the JS backend (Phase 4, step 1) --------------------
@@ -147,11 +149,12 @@ static void test_generated_jvp_matches_js() {
     else if (id == "kerr") worst = max_jvp_error<rm::kerr::Metric>(cases, tol);
     else if (id == "minkowski") worst = max_jvp_error<rm::minkowski::Metric>(cases, tol);
     else if (id == "reissner-nordstrom") worst = max_jvp_error<rm::reissner_nordstrom::Metric>(cases, tol);
+    else if (id == "ellis-wormhole") worst = max_jvp_error<rm::ellis_wormhole::Metric>(cases, tol);
     CHECK(worst >= 0, "JVP fixture has metric '%s' with no compiled-in header", id.c_str());
     if (worst >= 0) std::printf("    %-18s %zu points x 2 directions, max relative difference %.2e (tolerance %.0e)\n", id.c_str(), cases.size(), worst, tol);
     metrics++;
   }
-  CHECK(metrics == 4, "expected 4 metrics in the JVP fixture, found %d", metrics);
+  CHECK(metrics == 5, "expected 5 metrics in the JVP fixture, found %d", metrics);
 }
 
 // --- Tangent rays (Phase 4, step 3) -------------------------------------------
@@ -190,7 +193,7 @@ static rm::TraceOptions<double> fixture_options(const rm::json::Value& o) {
 }
 
 static const char* fate_name(int f) {
-  return f == rm::FATE_ESCAPED ? "escaped" : f == rm::FATE_CAPTURED ? "captured" : f == rm::FATE_DISK ? "disk" : "unfinished";
+  return f == rm::FATE_ESCAPED ? "escaped" : f == rm::FATE_CAPTURED ? "captured" : f == rm::FATE_DISK ? "disk" : f == rm::FATE_EXIT ? "exit" : "unfinished";
 }
 
 struct TangentStats {
@@ -242,6 +245,7 @@ static void test_tangent_rays() {
     else if (id == "kerr") st = tangent_rays_vs_js<rm::kerr::Metric, 7>(m);
     else if (id == "minkowski") st = tangent_rays_vs_js<rm::minkowski::Metric, 6>(m);
     else if (id == "reissner-nordstrom") st = tangent_rays_vs_js<rm::reissner_nordstrom::Metric, 7>(m);
+    else if (id == "ellis-wormhole") st = tangent_rays_vs_js<rm::ellis_wormhole::Metric, 6>(m);
     else CHECK(false, "tangent fixture has metric '%s' with no compiled-in header", id.c_str());
     std::printf("    %-18s %d rays x all inputs: C++ symbolic vs JS %.2e (tolerance 1e-9), dual vs symbolic %.2e (tolerance 1e-10)\n",
                 id.c_str(), st.rays, st.js, st.dual);
@@ -530,6 +534,7 @@ static void test_fused_rhs_matches_generic() {
     else if (id == "kerr") worst = fused_rhs_difference<rm::kerr::Metric>(m["cases"]);
     else if (id == "minkowski") worst = fused_rhs_difference<rm::minkowski::Metric>(m["cases"]);
     else if (id == "reissner-nordstrom") worst = fused_rhs_difference<rm::reissner_nordstrom::Metric>(m["cases"]);
+    else if (id == "ellis-wormhole") worst = fused_rhs_difference<rm::ellis_wormhole::Metric>(m["cases"]);
     std::printf("    %-18s fused vs generic right-hand side: max difference %.2e (relative to the largest component)\n", id.c_str(), worst);
     CHECK(worst >= 0 && worst < 1e-13, "%s: %g", id.c_str(), worst);
   }
@@ -602,6 +607,57 @@ static void test_rk45_meets_tolerance() {
   }
 }
 
+static double elliptic_K(double k) {
+  double a = 1.0, b = std::sqrt(1.0 - k * k);
+  for (int i = 0; i < 20 && std::fabs(a - b) > 1e-15; i++) {
+    const double na = 0.5 * (a + b), nb = std::sqrt(a * b);
+    a = na;
+    b = nb;
+  }
+  return 3.14159265358979323846 / (2.0 * a);
+}
+
+static void test_ellis_wormhole() {
+  const double a = 1.5;
+  const double params[1] = {a};
+  const double D = 4000.0 * a;
+  rm::TraceOptions<double> opt = {200000, 0.01, 1e-6, 1.01 * D, false, rm::INTEGRATOR_RK45, 1e-11, a};
+
+  // Crossing threshold by bisection: critical impact parameter must match a to 1e-7.
+  double lo = 0.99 * a, hi = 1.01 * a;
+  for (int it = 0; it < 34; it++) {
+    const double mid = 0.5 * (lo + hi);
+    const double start[3] = {D, mid, 0}, dir[3] = {-1, 0, 0};
+    double y0[8];
+    rm::coordinate_ray<rm::ellis_wormhole::Metric>(params, start, dir, y0);
+    const auto r = rm::trace_ray<rm::ellis_wormhole::Metric>(params, y0, opt);
+    if (r.fate == rm::FATE_EXIT) lo = mid;
+    else hi = mid;
+  }
+  const double b_crit = 0.5 * (lo + hi);
+  const double b_err = std::fabs(b_crit - a) / a;
+  std::printf("    Ellis wormhole crossing threshold: b_c / a = %.10f (rel err %.2e)\n", b_crit / a, b_err);
+  CHECK(b_err < 1e-6, "Ellis crossing threshold error %g", b_err);
+
+  // Exact elliptic-integral deflection alpha(b) = 2 K(a/b) - pi (Nakajima & Asada 2012).
+  for (double ratio : {1.1, 2.0, 5.0, 10.0}) {
+    const double b = ratio * a;
+    const double start[3] = {D, b, 0}, dir[3] = {-1, 0, 0};
+    double y0[8], dy[8];
+    rm::coordinate_ray<rm::ellis_wormhole::Metric>(params, start, dir, y0);
+    const auto r = rm::trace_ray<rm::ellis_wormhole::Metric>(params, y0, opt);
+    CHECK(r.fate == rm::FATE_ESCAPED, "b = %g a: fate %d", ratio, r.fate);
+    CHECK(r.max_drift < 1e-10, "b = %g a: drift %g", ratio, r.max_drift);
+    rm::geodesic_rhs<rm::ellis_wormhole::Metric>(params, r.y, dy);
+    double ang = std::atan2(-dy[2], -dy[1]);
+    if (ang < 0) ang += 2.0 * 3.14159265358979323846;
+    const double exact = 2.0 * elliptic_K(a / b) - 3.14159265358979323846;
+    const double rel = std::fabs(ang - exact) / exact;
+    std::printf("    Ellis deflection b = %4.1f a: traced %.10f, exact %.10f (rel err %.2e)\n", ratio, ang, exact, rel);
+    CHECK(rel < 1e-3, "Ellis deflection at b = %g a: rel err %g", ratio, rel);
+  }
+}
+
 int main() {
   struct Test {
     const char* name;
@@ -616,6 +672,7 @@ int main() {
       {"flat_space_is_straight", test_flat_space_is_straight},
       {"capture_threshold", test_capture_threshold},
       {"weak_field_deflection", test_weak_field_deflection},
+      {"ellis_wormhole_crossing_and_deflection", test_ellis_wormhole},
       {"null_constraint_kerr", test_null_constraint},
       {"fused_rhs_matches_generic", test_fused_rhs_matches_generic},
       {"exact_deflection_matches_series", test_exact_deflection_matches_series},
@@ -630,10 +687,11 @@ int main() {
       {"obs_emulator", obs_test::test_emulator},
       {"obs_emulator_node_cache", obs_test::test_emulator_node_cache},
       {"camera_frame_orthonormal", [] {
-         const double s[1] = {1}, k[2] = {1, 0.9}, m[1] = {1};
+         const double s[1] = {1}, k[2] = {1, 0.9}, m[1] = {1}, w[1] = {1.5};
          check_camera_frame<rm::schwarzschild::Metric>("schwarzschild", s);
          check_camera_frame<rm::kerr::Metric>("kerr", k);
          check_camera_frame<rm::minkowski::Metric>("minkowski", m);
+         check_camera_frame<rm::ellis_wormhole::Metric>("ellis-wormhole", w);
        }},
   };
   for (const Test& t : tests) {

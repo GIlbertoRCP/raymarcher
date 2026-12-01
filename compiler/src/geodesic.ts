@@ -53,7 +53,7 @@ export function lower(g: ArrayLike<number>, v: ArrayLike<number>): Vec4 {
   return [0, 1, 2, 3].map(i => g[4 * i] * v[0] + g[4 * i + 1] * v[1] + g[4 * i + 2] * v[2] + g[4 * i + 3] * v[3]) as Vec4;
 }
 
-export type RayFate = 'captured' | 'escaped' | 'disk' | 'unfinished';
+export type RayFate = 'captured' | 'escaped' | 'disk' | 'unfinished' | 'exit';
 
 export interface RayResult {
   fate: RayFate;
@@ -62,6 +62,8 @@ export interface RayResult {
   steps: number;
   /** max |H| / (p_t)^2 seen along the ray. */
   maxConstraintError: number;
+  /** 0-based index of the exit taken when fate === 'exit', or -1 otherwise. */
+  exitIndex: number;
 }
 
 export interface TraceOptions {
@@ -111,6 +113,13 @@ export class Spacetime {
 
   insideHorizon(x: ArrayLike<number>): boolean {
     return this.metric.horizon !== null && this.metric.horizon(x, this.params) < 0;
+  }
+
+  exitIndex(x: ArrayLike<number>): number {
+    for (let k = 0; k < this.metric.exits.length; k++) {
+      if (this.metric.exits[k].condition(x, this.params) < 0) return k;
+    }
+    return -1;
   }
 
   /**
@@ -178,16 +187,19 @@ export class Spacetime {
     let maxConstraintError = 0;
 
     for (let steps = 0; steps < maxSteps; steps++) {
-      if (this.insideHorizon(y)) return { fate: 'captured', state: y, steps, maxConstraintError };
+      if (this.insideHorizon(y)) return { fate: 'captured', state: y, steps, maxConstraintError, exitIndex: -1 };
+      const ei = this.exitIndex(y);
+      if (ei >= 0) return { fate: 'exit', state: y, steps, maxConstraintError, exitIndex: ei };
       const r = radius(y);
-      if (r > escapeRadius && steps > 0) return { fate: 'escaped', state: y, steps, maxConstraintError };
+      if (r > escapeRadius && steps > 0) return { fate: 'escaped', state: y, steps, maxConstraintError, exitIndex: -1 };
 
-      const h = Math.min(maxStep, Math.max(minStep, stepFraction * r));
       const H = this.derivative(y, k1);
       maxConstraintError = Math.max(maxConstraintError, Math.abs(H) / (pt0 * pt0));
       // A ray traced backwards in time into a horizon never crosses it in
       // ingoing coordinates; dt/dlambda diverges instead. Count it as captured.
-      if (!(Math.abs(k1[0]) < 1e4 * kt0)) return { fate: 'captured', state: y, steps, maxConstraintError };
+      if (!(Math.abs(k1[0]) < 1e4 * kt0)) return { fate: 'captured', state: y, steps, maxConstraintError, exitIndex: -1 };
+      const speed = Math.max(Math.hypot(k1[1], k1[2], k1[3]), 1e-12);
+      const h = Math.min(maxStep, Math.max(minStep, (stepFraction * r) / speed));
       for (let i = 0; i < 8; i++) tmp[i] = y[i] + 0.5 * h * k1[i];
       this.derivative(tmp, k2);
       for (let i = 0; i < 8; i++) tmp[i] = y[i] + 0.5 * h * k2[i];
@@ -202,10 +214,10 @@ export class Spacetime {
         const hit = prev.map((v, i) => v + f * (y[i] - v));
         const rd = this.metric.disk.radius(hit, this.params);
         if (rd >= this.metric.disk.inner(hit, this.params) && rd <= this.metric.disk.outer(hit, this.params)) {
-          return { fate: 'disk', state: hit, steps, maxConstraintError };
+          return { fate: 'disk', state: hit, steps, maxConstraintError, exitIndex: -1 };
         }
       }
     }
-    return { fate: 'unfinished', state: y, steps: maxSteps, maxConstraintError };
+    return { fate: 'unfinished', state: y, steps: maxSteps, maxConstraintError, exitIndex: -1 };
   }
 }

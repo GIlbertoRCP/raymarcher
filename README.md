@@ -45,7 +45,10 @@ Built-in spacetimes (`metrics/`):
 - **Schwarzschild**: a non-rotating black hole.
 - **Kerr**: a spinning black hole, with spin a/M up to 0.99.
 - **Reissner–Nordström**: a charged, non-rotating black hole, with charge Q/M up to 0.95. Its innermost stable orbit is the real root of a cubic, written in the metric file with Cardano's formula.
+- **Ellis–Bronnikov wormhole**: a traversable wormhole in conformally flat isotropic coordinates, using `exit` statements to map rays passing through the throat ($b < a$) into a second universe's sky.
 - **Flat space**: for comparison.
+
+![An Ellis-Bronnikov wormhole rendered on the RTX 3070 from a 10-line .st metric file: our gold celestial grid wraps in Einstein rings around the throat while the teal sky of the far universe shines through](docs/wormhole-ellis-grid.png)
 
 You can also write your own: the playground's **worksheet** ("Your own metric" in the chart list) compiles a metric file as you type. Parse errors are shown with line and column, the view switches only once the metric compiles for the GPU and a camera can hover in it, and a link carries the metric in the URL.
 
@@ -61,6 +64,13 @@ The page is laid out as one chart plate of a field star atlas:
 For Schwarzschild the traced edge agrees with the analytic √27 M prediction to within 0.01°, which makes the overlay a live cross-check between the two backends.
 
 ![The Schwarzschild plate with the sky grid: nested Einstein rings and the disk wrapped over the shadow](docs/playground-schwarzschild-grid.jpg)
+
+## Differentiable inverse rendering
+
+Raymarcher's compiler also emits forward-mode automatic differentiation (symbolic JVPs and dual-number geodesic integration in JS and CUDA) through Hamilton's equations and Hermite disk crossings.
+
+- **In-browser inverse fit (`web/inverse.html`, linked from the imprint bar):** recovers Kerr dimensionless spin $a$ and observer inclination $i$ from a beam-convolved target image using exact forward-mode AD gradients $(\partial I/\partial a, \partial I/\partial i)$ and a damped Gauss–Newton (Levenberg–Marquardt) solver running live in a Web Worker, with real-time residual maps, log-loss convergence, and $(a, i)$ trajectory plots.
+- **Interferometric inference stack (`inference/`):** full EHT 2017 M87 visibility/closure observation model, C API v2, Laplace/NUTS/SBC calibration, and local neural posterior estimation (see `docs/phase-4-plan.md`).
 
 ## Verification
 
@@ -78,6 +88,8 @@ The site's verification page (`web/validation.html`, linked from the playground'
 | Kerr ISCO | 6M at a = 0, 2.32M at a = 0.9 (Bardeen, Press & Teukolsky 1972) | `compiler/test/physics.test.ts` |
 | Conservation | Energy and L_z conserved along rays in Kerr | `compiler/test/physics.test.ts` |
 | Reissner–Nordström | Capture at its own critical impact parameter; ISCO on the cubic's root (6M at Q = 0, 4M at Q = M); disk Ω equals circular geodesics derived from the metric | `compiler/test/physics.test.ts` |
+| Ellis–Bronnikov wormhole | Throat crossing threshold $b_c = a$ (rel err $1.6 \times 10^{-8}$); exact elliptic-integral deflection $\alpha(b) = 2K(a/b) - \pi$ across $b \in [1.1a, 10a]$ (rel err $< 10^{-7}$) | `compiler/test/physics.test.ts`, `native/tests` |
+| Differentiable inverse fit | Forward-mode AD recovers Kerr $(a^*, i^*)$ from a target image via Levenberg–Marquardt ($|\Delta a| < 10^{-3}$, $|\Delta i| < 0.05^\circ$, loss drops $> 10^6\times$) | `compiler/test/inverse.test.ts` |
 | Null constraint | H = ½ g^{μν} p_μ p_ν stays below 10⁻⁸ | `compiler/test/physics.test.ts` |
 | Parser errors | Reported with line and column | `compiler/test/parser.test.ts` |
 | GPU uniform layout | TypeScript offsets match the WGSL struct | `web/src/uniforms.test.ts` |
@@ -101,6 +113,8 @@ The Kerr shadow test is not trivially satisfiable: a mirrored outline (prograde 
 | RK45 error control, rtol 10⁻⁴ to 10⁻¹² | Requested tolerance | 1.7 × rtol | 10 × rtol |
 
 The interactive integrator (RK4, step 0.03 r) is less accurate by design: its swept-angle error reaches 3.5 × 10⁻⁵ rad for rays grazing the photon sphere, and the p99 constraint drift over a frame is 2.9 × 10⁻⁷.
+
+![RK4 4th-order convergence and Schwarzschild strong-field deflection accuracy against exact orbit integrals](docs/benchmarks/validation-accuracy.png)
 
 ### CUDA and WebGPU agree
 
@@ -167,6 +181,8 @@ Measured on an RTX 3070 (driver 617.42, CUDA 13.3), trace kernel only, fp32, at 
 | Schwarzschild, disk, near edge-on | 39 ms | 50 ms |
 | Flat space, disk | 2.0 ms | 3.2 ms |
 
+![RTX 3070 1080p trace kernel latency: CUDA (NVRTC) vs WebGPU](docs/benchmarks/cuda-vs-webgpu-3070.png)
+
 The CUDA kernel got 1.6× faster on Kerr during Phase 2: the compiler now emits a fused right-hand side that uses the symmetry of g and drops derivatives that are identically zero (8–10% faster on the two Kerr scenes), the fp32 kernel is capped at 128 registers so two blocks share an SM (12–15%), and the fp32 kernel uses fast math (18–19%), which changed no ray fate in the cross-backend set. Rays in a warp take almost the same number of steps (97–99% of lanes busy), so there is little divergence to recover. Nsight Compute shows the Kerr kernel is arithmetic-bound: the FMA pipe is busy 82% of the time, memory throughput is under 3%, and it reaches 10.4 TFLOP/s, 53% of the card’s fp32 peak at the profiled clock. The gap is mostly unfused multiplies in the generated code. Double precision runs about 60× slower than single on this card, close to its 1:64 hardware ratio, and is used for reference renders and validation.
 
 ## Repository layout
@@ -186,4 +202,4 @@ docs/       images for this README
 - **Disk:** an optically thick thin disk with a Shakura–Sunyaev-shaped temperature profile. The swirl texture and colour grading are illustrative.
 - **Precision:** the interactive views work in single precision (fast math on CUDA). Reference renders and the validation suite use double.
 - **Performance:** each pixel integrates a full geodesic. Integrated laptop GPUs manage a few frames per second at full resolution, and the view drops to half resolution while you move.
-- **Metrics:** only the built-in catalog; user-editable metrics are planned.
+- **Metrics:** user-editable metrics compile live in the browser worksheet (with shareable `#metric=` URLs), while the native CUDA viewer loads metrics exported via `npm run export-cuda`.

@@ -39,6 +39,16 @@ describe('parseMetric', () => {
     expect(flipped.graph.evaluate(flipped.horizon!, [0, 1, 0, 0], [])).toBeLessThan(0);
   });
 
+  it('parses exit statements with optional labels', () => {
+    const m = parseMetric(`${header}exit x^2 + y^2 + z^2 < 0.04 "other side"\nexit x > 100\n`);
+    expect(m.exits).toHaveLength(2);
+    expect(m.exits[0].label).toBe('other side');
+    expect(m.exits[1].label).toBe('exit 2');
+    expect(m.graph.evaluate(m.exits[0].condition, [0, 0.1, 0, 0], [])).toBeLessThan(0);
+    expect(m.graph.evaluate(m.exits[0].condition, [0, 1, 0, 0], [])).toBeGreaterThan(0);
+    expect(m.graph.evaluate(m.exits[1].condition, [0, 150, 0, 0], [])).toBeLessThan(0);
+  });
+
   it('ignores comments and blank lines', () => {
     expect(() => parseMetric(`# a comment\n\n${header}g t t = -1 # trailing\n`)).not.toThrow();
   });

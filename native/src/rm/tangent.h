@@ -144,15 +144,17 @@ RM_HD inline TangentResult<Real, P> trace_tangent_rk4(const Real* params, const 
       res.steps = step;
       return res;
     }
+    if (M::EXIT_COUNT > 0 && M::exit_index(y, params) >= 0) {
+      res.fate = FATE_EXIT;
+      res.steps = step;
+      return res;
+    }
     const Real r = sqrt(y[1] * y[1] + y[2] * y[2] + y[3] * y[3]);
     if (r > opt.escape_radius) {
       res.fate = FATE_ESCAPED;
       res.steps = step;
       return res;
     }
-    Real dhdr;
-    const Real h = rk4_step(opt, r, &dhdr);
-    for (int d = 0; d < P; ++d) dh[d] = dhdr * (y[1] * S[8 * d + 1] + y[2] * S[8 * d + 2] + y[3] * S[8 * d + 3]) / r;
 
     tangent_rhs<M, Real, P>(params, dparams, y, S, k1, s1);
     if (!(fabs(k1[0]) < Real(1.0e4))) {
@@ -164,6 +166,14 @@ RM_HD inline TangentResult<Real, P> trace_tangent_rk4(const Real* params, const 
       res.fate = FATE_ESCAPED;
       res.steps = step;
       return res;
+    }
+    const Real v = sqrt(k1[1] * k1[1] + k1[2] * k1[2] + k1[3] * k1[3]);
+    Real dhdr, dhdv;
+    const Real h = rk4_step(opt, r, v, &dhdr, &dhdv);
+    for (int d = 0; d < P; ++d) {
+      const Real dr = (y[1] * S[8 * d + 1] + y[2] * S[8 * d + 2] + y[3] * S[8 * d + 3]) / r;
+      const Real dv = v > Real(1e-12) ? (k1[1] * s1[8 * d + 1] + k1[2] * s1[8 * d + 2] + k1[3] * s1[8 * d + 3]) / v : Real(0);
+      dh[d] = dhdr * dr + dhdv * dv;
     }
     auto stage = [&](Real c, const Real* kp, const Real* sp) {
       for (int i = 0; i < 8; ++i) ty[i] = y[i] + c * h * kp[i];

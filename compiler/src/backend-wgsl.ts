@@ -48,10 +48,21 @@ export function compileToWgsl(metric: CompiledMetric): string {
   const g = results.slice(0, 16);
   const dg = [0, 1, 2, 3].map(c => results.slice(16 + 16 * c, 32 + 16 * c));
 
+  const exitFns = metric.exits.map((e, k) => scalarFn(metric, `exit_value_${k}`, e.condition, '1.0'));
+  const exitIndexBody = metric.exits.length === 0
+    ? ['fn exit_index(x: vec4<f32>) -> i32 { return -1; }']
+    : [
+        'fn exit_index(x: vec4<f32>) -> i32 {',
+        ...metric.exits.map((_, k) => `  if (exit_value_${k}(x) < 0.0) { return ${k}; }`),
+        '  return -1;',
+        '}',
+      ];
+
   return [
     `// Generated from spacetime "${metric.name}". Do not edit.`,
     `const HAS_HORIZON: bool = ${metric.horizon !== null};`,
     `const HAS_DISK: bool = ${metric.disk !== null};`,
+    `const EXIT_COUNT: u32 = ${metric.exits.length}u;`,
     '',
     'fn metric_eval(x: vec4<f32>) -> MetricEval {',
     ...lines,
@@ -62,6 +73,8 @@ export function compileToWgsl(metric: CompiledMetric): string {
     '}',
     '',
     scalarFn(metric, 'horizon_value', metric.horizon, '1.0'),
+    ...exitFns,
+    ...exitIndexBody,
     scalarFn(metric, 'disk_radius', metric.disk?.radius ?? null, '0.0'),
     scalarFn(metric, 'disk_omega', metric.disk?.omega ?? null, '0.0'),
     scalarFn(metric, 'disk_inner', metric.disk?.inner ?? null, '0.0'),

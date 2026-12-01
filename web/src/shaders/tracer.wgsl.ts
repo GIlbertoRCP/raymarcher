@@ -54,6 +54,7 @@ const FATE_ESCAPED: f32 = 0.0;
 const FATE_CAPTURED: f32 = 1.0;
 const FATE_DISK: f32 = 2.0;
 const FATE_UNFINISHED: f32 = 3.0;
+const FATE_EXIT_BASE: f32 = 4.0;
 
 fn has_flag(f: u32) -> bool { return (U.flags & f) != 0u; }
 
@@ -100,23 +101,32 @@ fn hash3(p_in: vec3<f32>) -> f32 {
 
 // Point-like stars: each cell of a grid around the sky may hold one star at
 // a random position; its brightness falls off with angular distance.
-fn starfield(dir: vec3<f32>) -> vec3<f32> {
+// sky == 0 is our universe; sky >= 1 is a distinct far universe (e.g. wormhole exit).
+fn starfield(dir: vec3<f32>, sky: u32) -> vec3<f32> {
   let scale = 90.0;
   let p = dir * scale;
   let cell = floor(p);
-  if (hash3(cell) < 0.93) { return vec3<f32>(0.0); }
-  let star = normalize(cell + vec3<f32>(hash3(cell + 1.7), hash3(cell + 3.1), hash3(cell + 5.3)));
+  let seed = select(vec3<f32>(0.0), vec3<f32>(17.3, 31.7, 53.1) * f32(sky), sky > 0u);
+  let hcell = cell + seed;
+  // Subtle deep-space tint in the far universe so the throat reads clearly against black.
+  let nebula = select(vec3<f32>(0.0), vec3<f32>(0.012, 0.028, 0.036) * (0.65 + 0.35 * dir.z), sky > 0u);
+  if (hash3(hcell) < 0.93) { return nebula; }
+  let star = normalize(cell + vec3<f32>(hash3(hcell + 1.7), hash3(hcell + 3.1), hash3(hcell + 5.3)));
   let d = length(dir - star) * scale;
-  let intensity = exp(-d * d * 60.0) * (0.15 + pow(hash3(cell * 4.321), 5.0) * 1.6);
-  let tint = hash3(cell * 8.765);
-  var c = vec3<f32>(0.95, 0.97, 1.0);
-  if (tint < 0.2) { c = vec3<f32>(1.0, 0.75, 0.6); } else if (tint > 0.85) { c = vec3<f32>(0.65, 0.8, 1.0); }
-  return c * intensity;
+  let intensity = exp(-d * d * 60.0) * (0.15 + pow(hash3(hcell * 4.321), 5.0) * 1.6);
+  let tint = hash3(hcell * 8.765);
+  var c = select(vec3<f32>(0.95, 0.97, 1.0), vec3<f32>(0.85, 1.0, 0.96), sky > 0u);
+  if (sky == 0u) {
+    if (tint < 0.2) { c = vec3<f32>(1.0, 0.75, 0.6); } else if (tint > 0.85) { c = vec3<f32>(0.65, 0.8, 1.0); }
+  } else {
+    if (tint < 0.25) { c = vec3<f32>(0.45, 0.95, 0.9); } else if (tint > 0.8) { c = vec3<f32>(1.0, 0.85, 0.55); }
+  }
+  return nebula + c * intensity;
 }
 
 // Latitude-longitude grid on the celestial sphere; the standard picture for
 // showing how lensing distorts the sky.
-fn sky_grid(dir: vec3<f32>) -> vec3<f32> {
+fn sky_grid(dir: vec3<f32>, sky: u32) -> vec3<f32> {
   let theta = acos(clamp(dir.z, -1.0, 1.0));
   let phi = atan2(dir.y, dir.x);
   let u = phi / (2.0 * PI) * 24.0;
@@ -125,15 +135,20 @@ fn sky_grid(dir: vec3<f32>) -> vec3<f32> {
   let cv = abs(fract(v) - 0.5);
   let line = 1.0 - smoothstep(0.44, 0.49, max(cu, cv));
   let checker = (i32(floor(u)) + i32(floor(v))) & 1;
+  if (sky > 0u) {
+    var base = vec3<f32>(0.025, 0.055, 0.058);
+    if (checker == 1) { base = vec3<f32>(0.045, 0.092, 0.095); }
+    return mix(vec3<f32>(0.35, 0.85, 0.9) * 0.6, base, line);
+  }
   var base = vec3<f32>(0.035, 0.04, 0.05);
   if (checker == 1) { base = vec3<f32>(0.06, 0.065, 0.08); }
   return mix(vec3<f32>(0.85, 0.62, 0.32) * 0.55, base, line);
 }
 
-fn background(dir: vec3<f32>) -> vec3<f32> {
-  if (has_flag(FLAG_GRID)) { return sky_grid(dir); }
-  if (has_flag(FLAG_STARS)) { return starfield(dir); }
-  return vec3<f32>(0.0);
+fn background(dir: vec3<f32>, sky: u32) -> vec3<f32> {
+  if (has_flag(FLAG_GRID)) { return sky_grid(dir, sky); }
+  if (has_flag(FLAG_STARS)) { return starfield(dir, sky); }
+  return select(vec3<f32>(0.0), vec3<f32>(0.03, 0.07, 0.08), sky > 0u);
 }
 
 // --- Disk emission -------------------------------------------------------
@@ -218,15 +233,22 @@ fn trace(uv: vec2<f32>) -> vec4<f32> {
 
   for (var i = 0u; i < U.max_steps; i++) {
     if (HAS_HORIZON && horizon_value(x) < 0.0) { return vec4<f32>(0.0, 0.0, 0.0, FATE_CAPTURED); }
+    if (EXIT_COUNT > 0u) {
+      let ei = exit_index(x);
+      if (ei >= 0) {
+        return vec4<f32>(background(normalize(x.yzw), u32(ei + 1)), FATE_EXIT_BASE + f32(ei));
+      }
+    }
     let r = length(x.yzw);
     if (r > U.escape_radius) { fate = FATE_ESCAPED; break; }
 
-    let h = max(U.step_fraction * r, min_step);
     let k1 = geodesic_rhs(x, p);
     // Traced backwards, a ray heading into a horizon piles up against it while
     // dt/dlambda diverges (in ingoing coordinates it never crosses). Treat a
     // diverging or non-finite time component as captured.
     if (!(abs(k1.dx.x) < 1.0e4)) { return vec4<f32>(0.0, 0.0, 0.0, FATE_CAPTURED); }
+    let speed = max(length(k1.dx.yzw), 1.0e-12);
+    let h = max(U.step_fraction * r / speed, min_step);
     let k2 = geodesic_rhs(x + 0.5 * h * k1.dx, p + 0.5 * h * k1.dp);
     let k3 = geodesic_rhs(x + 0.5 * h * k2.dx, p + 0.5 * h * k2.dp);
     let k4 = geodesic_rhs(x + h * k3.dx, p + h * k3.dp);
@@ -244,7 +266,7 @@ fn trace(uv: vec2<f32>) -> vec4<f32> {
   // Escaped (or out of steps): the light arrived from the part of the sky
   // this backwards-traced ray is heading toward.
   let dir = geodesic_rhs(x, p).dx.yzw;
-  return vec4<f32>(background(normalize(dir)), fate);
+  return vec4<f32>(background(normalize(dir), 0u), fate);
 }
 
 // Flat colours per fate, for checking fate maps by eye (debugFate).
@@ -252,6 +274,7 @@ fn fate_color(fate: f32) -> vec3<f32> {
   if (fate == FATE_CAPTURED) { return vec3<f32>(0.0); }
   if (fate == FATE_DISK) { return vec3<f32>(1.2, 0.55, 0.2); }
   if (fate == FATE_UNFINISHED) { return vec3<f32>(1.5, 0.0, 1.5); }
+  if (fate >= FATE_EXIT_BASE) { return vec3<f32>(0.15, 0.75, 0.55); }
   return vec3<f32>(0.15, 0.3, 0.6);
 }
 
