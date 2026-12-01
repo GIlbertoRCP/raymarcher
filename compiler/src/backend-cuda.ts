@@ -154,6 +154,18 @@ export function compileToCuda(metric: CompiledMetric, id: string): string {
   const { lines, results } = emitBlock(metric.graph, roots, cpp);
   const assignments = results.map((expr, k) => (k < 16 ? `  g[${k}] = ${expr};` : `  dg[${k - 16}] = ${expr};`));
 
+  const exitFns = metric.exits.flatMap((e, k) => scalarFn(metric, `exit_value_${k}`, e.condition, '1.0'));
+  const exitIndexFn = [
+    'template <typename Real>',
+    'RM_HD inline int exit_index(const Real x[4], const Real* params) {',
+    '  (void)x;',
+    '  (void)params;',
+    ...metric.exits.map((_, k) => `  if (exit_value_${k}(x, params) < Real(0)) return ${k};`),
+    '  return -1;',
+    '}',
+    '',
+  ];
+
   return [
     `// Generated from spacetime "${metric.name}" (metrics/${id}.st) by compiler/src/backend-cuda.ts.`,
     '// Do not edit; run `npm run export-cuda` instead.',
@@ -177,6 +189,7 @@ export function compileToCuda(metric: CompiledMetric, id: string): string {
     `constexpr int PARAM_COUNT = ${metric.params.length};`,
     `constexpr bool HAS_HORIZON = ${metric.horizon !== null};`,
     `constexpr bool HAS_DISK = ${metric.disk !== null};`,
+    `constexpr int EXIT_COUNT = ${metric.exits.length};`,
     '',
     'template <typename Real>',
     'RM_HD inline void metric_eval(const Real x[4], const Real* params, Real g[16], Real dg[64]) {',
@@ -188,6 +201,8 @@ export function compileToCuda(metric: CompiledMetric, id: string): string {
     '',
     ...fusedRhs(metric),
     ...scalarFn(metric, 'horizon_value', metric.horizon, '1.0'),
+    ...exitFns,
+    ...exitIndexFn,
     ...scalarFn(metric, 'disk_radius', metric.disk?.radius ?? null, '0.0'),
     ...scalarFn(metric, 'disk_omega', metric.disk?.omega ?? null, '0.0'),
     ...scalarFn(metric, 'disk_inner', metric.disk?.inner ?? null, '0.0'),
@@ -200,10 +215,13 @@ export function compileToCuda(metric: CompiledMetric, id: string): string {
     `  static constexpr int PARAM_COUNT = ${metric.params.length};`,
     `  static constexpr bool HAS_HORIZON = ${metric.horizon !== null};`,
     `  static constexpr bool HAS_DISK = ${metric.disk !== null};`,
+    `  static constexpr int EXIT_COUNT = ${metric.exits.length};`,
     '  template <typename Real>',
     '  RM_HD static void eval(const Real x[4], const Real* p, Real g[16], Real dg[64]) { metric_eval(x, p, g, dg); }',
     '  template <typename Real>',
     `  RM_HD static Real rhs(const Real y[8], const Real* p, Real dy[8]) { return ${ns}::geodesic_rhs(y, p, dy); }`,
+    '  template <typename Real>',
+    `  RM_HD static int exit_index(const Real x[4], const Real* p) { return ${ns}::exit_index(x, p); }`,
     ...['horizon_value', 'disk_radius', 'disk_omega', 'disk_inner', 'disk_outer', 'length_scale'].flatMap(f => [
       '  template <typename Real>',
       `  RM_HD static Real ${f}(const Real x[4], const Real* p) { return ${ns}::${f}(x, p); }`,

@@ -21,6 +21,8 @@ export interface JsMetric {
   evaluate(x: Vec, p: Vec, g: Float64Array, dg: Float64Array): void;
   /** Negative inside the capture region; null when the metric has no horizon. */
   horizon: Scalar | null;
+  /** Exit regions (negative inside); empty when the metric has no exits. */
+  exits: { condition: Scalar; label: string }[];
   disk: { radius: Scalar; omega: Scalar; inner: Scalar; outer: Scalar } | null;
   scale: Scalar;
   source: string;
@@ -41,6 +43,7 @@ export function compileToJs(metric: CompiledMetric): JsMetric {
   return {
     evaluate,
     horizon: metric.horizon === null ? null : scalarFunction(metric, metric.horizon),
+    exits: metric.exits.map(e => ({ condition: scalarFunction(metric, e.condition), label: e.label })),
     disk: metric.disk && {
       radius: scalarFunction(metric, metric.disk.radius),
       omega: scalarFunction(metric, metric.disk.omega),

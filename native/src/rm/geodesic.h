@@ -101,7 +101,7 @@ RM_HD inline Real geodesic_rhs_generic(const Real* params, const Real y[8], Real
   return Real(0.5) * (dy[0] * y[4] + dy[1] * y[5] + dy[2] * y[6] + dy[3] * y[7]);
 }
 
-enum RayFate : int { FATE_ESCAPED = 0, FATE_CAPTURED = 1, FATE_DISK = 2, FATE_UNFINISHED = 3 };
+enum RayFate : int { FATE_ESCAPED = 0, FATE_CAPTURED = 1, FATE_DISK = 2, FATE_UNFINISHED = 3, FATE_EXIT = 4 };
 
 enum Integrator : int { INTEGRATOR_RK4 = 0, INTEGRATOR_RK45 = 1 };
 
@@ -116,7 +116,47 @@ struct TraceOptions {
   Real rtol;           // RK45 relative tolerance
   Real length_scale;   // RK45 absolute tolerance on x is rtol * length_scale
   int crossing;        // RK4 disk crossing: CROSSING_LINEAR (zero-initialised) or CROSSING_HERMITE
+  // Phase 4 step 7 speed-ups, off by default. RK4 step h = step_fraction r (r / far_radius)^far_power beyond far_radius
+  // (a growing step where the field is weak); escape_outgoing > 0: a ray moving outwards beyond that radius is escaped
+  // (it cannot come back once past the photon region and the disk; exact for rays that carry no light).
+  Real far_radius = Real(0);
+  Real far_power = Real(0);
+  Real escape_outgoing = Real(0);
+  Real step_cap = Real(0);  // > 0: the RK4 step is at most step_cap r
 };
+
+/**
+ * The RK4 step at coordinate radius r and coordinate speed v = |dx/dlambda|:
+ * coordinate displacement target ds = step_fraction r (grown by (r / far_radius)^far_power
+ * beyond far_radius, at most step_cap r), divided by v so each step moves a fixed
+ * fraction of r regardless of conformal factor; at least min_step.
+ * dhdr and dhdv (optional) are partial derivatives for symbolic tangents (0 at min_step).
+ */
+template <typename Real>
+RM_HD inline Real rk4_step(const TraceOptions<Real>& opt, Real r, Real v, Real* dhdr = nullptr, Real* dhdv = nullptr) {
+  Real ds = opt.step_fraction * r, slope = opt.step_fraction;
+  if (opt.far_radius > Real(0) && r > opt.far_radius) {
+    ds = ds * pow(r / opt.far_radius, opt.far_power);
+    slope = (Real(1) + opt.far_power) * ds / r;
+  }
+  if (opt.step_cap > Real(0) && ds > opt.step_cap * r) {
+    ds = opt.step_cap * r;
+    slope = opt.step_cap;
+  }
+  const Real v_floor = Real(1e-12);
+  const bool clamped_v = !(v > v_floor);
+  const Real vs = clamped_v ? v_floor : v;
+  Real h = ds / vs;
+  if (h < opt.min_step) {
+    h = opt.min_step;
+    if (dhdr) *dhdr = Real(0);
+    if (dhdv) *dhdv = Real(0);
+  } else {
+    if (dhdr) *dhdr = slope / vs;
+    if (dhdv) *dhdv = clamped_v ? Real(0) : (-h / vs);
+  }
+  return h;
+}
 
 /**
  * How RK4 locates the disk crossing inside a step. Linear interpolation (the
@@ -135,6 +175,7 @@ struct TraceResult {
   Real y[8];  // final state; the crossing point for FATE_DISK
   Real u[4];  // gas 4-velocity at the crossing (FATE_DISK only)
   int crossings;  // crossings of the disk plane passed through (outside [inner, outer]) before the end
+  int exit_index;  // 0-based exit index when fate == FATE_EXIT, or -1 otherwise
 };
 
 /**
@@ -182,6 +223,7 @@ RM_HD inline TraceResult<Real> trace_ray_rk4(const Real* params, const Real y0[8
   res.rejected = 0;
   res.max_drift = Real(0);
   res.crossings = 0;
+  res.exit_index = -1;
   const Real inv_pt2 = Real(1) / (y0[4] * y0[4]);
   Real k1[8], k2[8], k3[8], k4[8], tmp[8];
 
@@ -191,16 +233,28 @@ RM_HD inline TraceResult<Real> trace_ray_rk4(const Real* params, const Real y0[8
       res.steps = step;
       return res;
     }
+    if (M::EXIT_COUNT > 0) {
+      const int ei = M::exit_index(y, params);
+      if (ei >= 0) {
+        res.fate = FATE_EXIT;
+        res.exit_index = ei;
+        res.steps = step;
+        return res;
+      }
+    }
     const Real r = sqrt(y[1] * y[1] + y[2] * y[2] + y[3] * y[3]);
     if (r > opt.escape_radius) {
       res.fate = FATE_ESCAPED;
       res.steps = step;
       return res;
     }
-    Real h = opt.step_fraction * r;
-    if (h < opt.min_step) h = opt.min_step;
 
     const Real drift = fabs(geodesic_rhs<M>(params, y, k1)) * inv_pt2;
+    if (opt.escape_outgoing > Real(0) && r > opt.escape_outgoing && y[1] * k1[1] + y[2] * k1[2] + y[3] * k1[3] > Real(0)) {
+      res.fate = FATE_ESCAPED;
+      res.steps = step;
+      return res;
+    }
     // Traced backwards, a ray heading into a horizon piles up against it while
     // dt/dlambda diverges. Treat a diverging or non-finite dt/dlambda as captured.
     if (!(fabs(k1[0]) < Real(1.0e4))) {
@@ -208,6 +262,8 @@ RM_HD inline TraceResult<Real> trace_ray_rk4(const Real* params, const Real y0[8
       res.steps = step;
       return res;
     }
+    const Real v = sqrt(k1[1] * k1[1] + k1[2] * k1[2] + k1[3] * k1[3]);
+    const Real h = rk4_step(opt, r, v);
     if (drift > res.max_drift) res.max_drift = drift;
     for (int i = 0; i < 8; i++) tmp[i] = y[i] + Real(0.5) * h * k1[i];
     geodesic_rhs<M>(params, tmp, k2);
@@ -291,18 +347,29 @@ RM_HD inline TraceResult<Real> trace_ray_rk45(const Real* params, const Real y0[
   res.rejected = 0;
   res.max_drift = Real(0);
   res.crossings = 0;
+  res.exit_index = -1;
   const Real pt = fabs(y0[4]);
   const Real inv_pt2 = Real(1) / (pt * pt);
   Real k1[8], k2[8], k3[8], k4[8], k5[8], k6[8], k7[8], tmp[8], ynew[8];
 
   Real drift = fabs(geodesic_rhs<M>(params, y, k1)) * inv_pt2;
-  Real h = opt.step_fraction * sqrt(y[1] * y[1] + y[2] * y[2] + y[3] * y[3]);
+  const Real v0 = sqrt(k1[1] * k1[1] + k1[2] * k1[2] + k1[3] * k1[3]);
+  const Real v0s = v0 > Real(1e-12) ? v0 : Real(1e-12);
+  Real h = opt.step_fraction * sqrt(y[1] * y[1] + y[2] * y[2] + y[3] * y[3]) / v0s;
   if (h < opt.min_step) h = opt.min_step;
 
   for (int attempt = 0; attempt < opt.max_steps; attempt++) {
     if (M::HAS_HORIZON && M::horizon_value(y, params) < Real(0)) {
       res.fate = FATE_CAPTURED;
       return res;
+    }
+    if (M::EXIT_COUNT > 0) {
+      const int ei = M::exit_index(y, params);
+      if (ei >= 0) {
+        res.fate = FATE_EXIT;
+        res.exit_index = ei;
+        return res;
+      }
     }
     if (sqrt(y[1] * y[1] + y[2] * y[2] + y[3] * y[3]) > opt.escape_radius) {
       res.fate = FATE_ESCAPED;

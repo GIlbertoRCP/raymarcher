@@ -47,29 +47,41 @@ __device__ float hash3(float px, float py, float pz) {
 }
 
 // Point-like stars: each cell of a grid around the sky may hold one star.
-__device__ Rgb starfield(float dx, float dy, float dz) {
+// sky == 0 is our universe; sky >= 1 is a distinct far universe (e.g. wormhole exit).
+__device__ Rgb starfield(float dx, float dy, float dz, int sky) {
   const float s = 90.0f;
   float cx = floorf(dx * s), cy = floorf(dy * s), cz = floorf(dz * s);
-  if (hash3(cx, cy, cz) < 0.93f) return rgb(0, 0, 0);
-  float sx = cx + hash3(cx + 1.7f, cy + 1.7f, cz + 1.7f);
-  float sy = cy + hash3(cx + 3.1f, cy + 3.1f, cz + 3.1f);
-  float sz = cz + hash3(cx + 5.3f, cy + 5.3f, cz + 5.3f);
+  float ox = sky > 0 ? 17.3f * sky : 0.0f;
+  float oy = sky > 0 ? 31.7f * sky : 0.0f;
+  float oz = sky > 0 ? 53.1f * sky : 0.0f;
+  float hx = cx + ox, hy = cy + oy, hz = cz + oz;
+  Rgb nebula = sky > 0 ? scale(rgb(0.012f, 0.028f, 0.036f), 0.65f + 0.35f * dz) : rgb(0, 0, 0);
+  if (hash3(hx, hy, hz) < 0.93f) return nebula;
+  float sx = cx + hash3(hx + 1.7f, hy + 1.7f, hz + 1.7f);
+  float sy = cy + hash3(hx + 3.1f, hy + 3.1f, hz + 3.1f);
+  float sz = cz + hash3(hx + 5.3f, hy + 5.3f, hz + 5.3f);
   float sl = sqrtf(sx * sx + sy * sy + sz * sz);
   sx /= sl;
   sy /= sl;
   sz /= sl;
   float ex = dx - sx, ey = dy - sy, ez = dz - sz;
   float d = sqrtf(ex * ex + ey * ey + ez * ez) * s;
-  float intensity = expf(-d * d * 60.0f) * (0.15f + powf(hash3(cx * 4.321f, cy * 4.321f, cz * 4.321f), 5.0f) * 1.6f);
-  float tint = hash3(cx * 8.765f, cy * 8.765f, cz * 8.765f);
-  Rgb c = rgb(0.95f, 0.97f, 1.0f);
-  if (tint < 0.2f) c = rgb(1.0f, 0.75f, 0.6f);
-  else if (tint > 0.85f) c = rgb(0.65f, 0.8f, 1.0f);
-  return scale(c, intensity);
+  float intensity = expf(-d * d * 60.0f) * (0.15f + powf(hash3(hx * 4.321f, hy * 4.321f, hz * 4.321f), 5.0f) * 1.6f);
+  float tint = hash3(hx * 8.765f, hy * 8.765f, hz * 8.765f);
+  Rgb c = sky > 0 ? rgb(0.85f, 1.0f, 0.96f) : rgb(0.95f, 0.97f, 1.0f);
+  if (sky == 0) {
+    if (tint < 0.2f) c = rgb(1.0f, 0.75f, 0.6f);
+    else if (tint > 0.85f) c = rgb(0.65f, 0.8f, 1.0f);
+  } else {
+    if (tint < 0.25f) c = rgb(0.45f, 0.95f, 0.9f);
+    else if (tint > 0.8f) c = rgb(1.0f, 0.85f, 0.55f);
+  }
+  Rgb st = scale(c, intensity);
+  return rgb(nebula.r + st.r, nebula.g + st.g, nebula.b + st.b);
 }
 
 // Latitude-longitude grid on the celestial sphere.
-__device__ Rgb sky_grid(float dx, float dy, float dz) {
+__device__ Rgb sky_grid(float dx, float dy, float dz, int sky) {
   float theta = acosf(clampf(dz, -1.0f, 1.0f));
   float phi = atan2f(dy, dx);
   float u = phi / (2.0f * PI_F) * 24.0f;
@@ -78,14 +90,18 @@ __device__ Rgb sky_grid(float dx, float dy, float dz) {
   float cv = fabsf(fractf(v) - 0.5f);
   float line = 1.0f - smoothstepf(0.44f, 0.49f, fmaxf(cu, cv));
   int checker = ((int)floorf(u) + (int)floorf(v)) & 1;
+  if (sky > 0) {
+    Rgb base = checker == 1 ? rgb(0.045f, 0.092f, 0.095f) : rgb(0.025f, 0.055f, 0.058f);
+    return mixc(scale(rgb(0.35f, 0.85f, 0.9f), 0.6f), base, line);
+  }
   Rgb base = checker == 1 ? rgb(0.06f, 0.065f, 0.08f) : rgb(0.035f, 0.04f, 0.05f);
   return mixc(scale(rgb(0.85f, 0.62f, 0.32f), 0.55f), base, line);
 }
 
-__device__ Rgb background(unsigned flags, float dx, float dy, float dz) {
-  if (flags & rm::FLAG_GRID) return sky_grid(dx, dy, dz);
-  if (flags & rm::FLAG_STARS) return starfield(dx, dy, dz);
-  return rgb(0, 0, 0);
+__device__ Rgb background(unsigned flags, float dx, float dy, float dz, int sky) {
+  if (flags & rm::FLAG_GRID) return sky_grid(dx, dy, dz, sky);
+  if (flags & rm::FLAG_STARS) return starfield(dx, dy, dz, sky);
+  return sky > 0 ? rgb(0.03f, 0.07f, 0.08f) : rgb(0, 0, 0);
 }
 
 // --- Disk emission ---------------------------------------------------------------
@@ -197,6 +213,12 @@ extern "C" __global__ void trace_kernel(rm::FrameUniforms U, float* hdr, unsigne
   Rgb c = rgb(0, 0, 0);
   if (res.fate == rm::FATE_DISK) {
     c = disk_color(U, params, res.y, res.u);
+  } else if (res.fate == rm::FATE_EXIT) {
+    // Exited through a wormhole throat: position direction near rho -> 0 is the
+    // far universe's celestial direction under the conformal inversion.
+    float px_d = (float)res.y[1], py_d = (float)res.y[2], pz_d = (float)res.y[3];
+    float l = sqrtf(px_d * px_d + py_d * py_d + pz_d * pz_d);
+    c = background(U.flags, px_d / l, py_d / l, pz_d / l, res.exit_index + 1);
   } else if (res.fate != rm::FATE_CAPTURED) {
     // Escaped (or out of steps): the light arrived from the part of the sky
     // this backwards-traced ray is heading toward.
@@ -204,14 +226,14 @@ extern "C" __global__ void trace_kernel(rm::FrameUniforms U, float* hdr, unsigne
     rm::geodesic_rhs<Metric>(params, res.y, dy);
     float dx = (float)dy[1], dyy = (float)dy[2], dz = (float)dy[3];
     float l = sqrtf(dx * dx + dyy * dyy + dz * dz);
-    c = background(U.flags, dx / l, dyy / l, dz / l);
+    c = background(U.flags, dx / l, dyy / l, dz / l, 0);
   }
   hdr[4 * idx + 0] = c.r;
   hdr[4 * idx + 1] = c.g;
   hdr[4 * idx + 2] = c.b;
   hdr[4 * idx + 3] = 1.0f;
   if (steps_out) steps_out[idx] = (unsigned)res.steps;
-  if (fate_out) fate_out[idx] = (unsigned char)res.fate;
+  if (fate_out) fate_out[idx] = (unsigned char)(res.fate == rm::FATE_EXIT ? (rm::FATE_EXIT + res.exit_index) : res.fate);
   if (drift_out) drift_out[idx] = (float)res.max_drift;
 }
 
@@ -230,6 +252,10 @@ __device__ rm::TraceOptions<Real> batch_options(const rm::BatchOptions& o) {
   opt.rtol = Real(o.rtol);
   opt.length_scale = Real(o.length_scale);
   opt.crossing = o.crossing;
+  opt.far_radius = Real(o.far_radius);
+  opt.far_power = Real(o.far_power);
+  opt.escape_outgoing = Real(o.escape_outgoing);
+  opt.step_cap = Real(o.step_cap);
   return opt;
 }
 
@@ -498,6 +524,45 @@ extern "C" __global__ void curve_bisect_kernel(rm::BatchOptions o, const double*
   }
   out[2 * i] = 0.5 * (a + b);
   out[2 * i + 1] = flag;
+}
+
+// Visibilities (Phase 4, step 6; src/obs.h, visibilities_cpu): for visibility j at uv[2 j ..] (wavelengths) and
+// column k < C, out[2 (j C + k) ..] = sum_s exp(-2 pi i s.k_j) (c_sk - 2 pi i (u bx_sk + v by_sk) UAS), with sample s at
+// X[2 s ..] (uas) and weights cb[3 (s C + k) ..] = (c, bx, by). One block of 256 threads per visibility. C <= 8.
+// ADDS into out: the host launches it over chunks of samples so that no block runs long (a block cannot be preempted,
+// and a block looping over millions of samples trips the Windows display watchdog, TDR, about 2 s).
+#define RM_VIS_MAXC 8
+extern "C" __global__ void visibility_kernel(const double* X, const double* cb, int n, int C, const double* uv, int J, double* out) {
+  const int j = blockIdx.x;
+  if (j >= J) return;
+  const double scale = 2 * 3.14159265358979323846 * (3.14159265358979323846 / (180.0 * 3600e6));
+  const double u = scale * uv[2 * j], v = scale * uv[2 * j + 1];
+  double acc[2 * RM_VIS_MAXC];
+  for (int k = 0; k < 2 * RM_VIS_MAXC; k++) acc[k] = 0;
+  for (int s = threadIdx.x; s < n; s += blockDim.x) {
+    double sn, cs;
+    sincos(u * X[2 * s] + v * X[2 * s + 1], &sn, &cs);
+    const double* w = cb + 3 * size_t(C) * s;
+    for (int k = 0; k < C; k++) {
+      const double c = w[3 * k], q = u * w[3 * k + 1] + v * w[3 * k + 2];
+      // (cs - i sn)(c - i q)
+      acc[2 * k] += cs * c - sn * q;
+      acc[2 * k + 1] -= sn * c + cs * q;
+    }
+  }
+  __shared__ double red[8][2 * RM_VIS_MAXC];  // one row per warp (256 threads)
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  for (int k = 0; k < 2 * C; k++) {
+    double x = acc[k];
+    for (int off = 16; off > 0; off >>= 1) x += __shfl_down_sync(0xffffffffu, x, off);
+    if (lane == 0) red[warp][k] = x;
+  }
+  __syncthreads();
+  if (threadIdx.x < 2 * C) {
+    double x = 0;
+    for (int w = 0; w < int(blockDim.x >> 5); w++) x += red[w][threadIdx.x];
+    out[2 * size_t(j) * C + threadIdx.x] += x;
+  }
 }
 #endif
 

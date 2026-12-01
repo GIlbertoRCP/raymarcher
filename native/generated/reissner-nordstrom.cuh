@@ -38,6 +38,7 @@ constexpr const char* NAME = "Reissner–Nordström";
 constexpr int PARAM_COUNT = 2;
 constexpr bool HAS_HORIZON = true;
 constexpr bool HAS_DISK = true;
+constexpr int EXIT_COUNT = 0;
 
 template <typename Real>
 RM_HD inline void metric_eval(const Real x[4], const Real* params, Real g[16], Real dg[64]) {
@@ -473,6 +474,13 @@ RM_HD inline Real horizon_value(const Real x[4], const Real* params) {
   const Real t55 = t51 * Real(-1.01);
   const Real t56 = t15 + t55;
   return t56;
+}
+
+template <typename Real>
+RM_HD inline int exit_index(const Real x[4], const Real* params) {
+  (void)x;
+  (void)params;
+  return -1;
 }
 
 template <typename Real>
@@ -1421,10 +1429,13 @@ struct Metric {
   static constexpr int PARAM_COUNT = 2;
   static constexpr bool HAS_HORIZON = true;
   static constexpr bool HAS_DISK = true;
+  static constexpr int EXIT_COUNT = 0;
   template <typename Real>
   RM_HD static void eval(const Real x[4], const Real* p, Real g[16], Real dg[64]) { metric_eval(x, p, g, dg); }
   template <typename Real>
   RM_HD static Real rhs(const Real y[8], const Real* p, Real dy[8]) { return reissner_nordstrom::geodesic_rhs(y, p, dy); }
+  template <typename Real>
+  RM_HD static int exit_index(const Real x[4], const Real* p) { return reissner_nordstrom::exit_index(x, p); }
   template <typename Real>
   RM_HD static Real horizon_value(const Real x[4], const Real* p) { return reissner_nordstrom::horizon_value(x, p); }
   template <typename Real>

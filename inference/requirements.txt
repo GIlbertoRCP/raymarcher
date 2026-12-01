@@ -1,0 +1,47 @@
+# Phase 4 step 7 inference stack, pinned (amendment 4). Python 3.14.7, Windows 11, installed 2026-11-10.
+# matplotlib (plots) and zuko (normalising flows, step 9) added 2026-11-27.
+# CPU-only PyTorch: the tracer and observation model run in C++ on the GPU; Python wraps their loss and gradient.
+#   python -m venv inference/.venv
+#   inference/.venv/Scripts/python -m pip install -r inference/requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+arviz-base==1.3.1
+arviz-plots==1.3.2
+arviz-stats==1.3.3
+arviz==1.3.0
+colorama==0.4.6
+contourpy==1.4.0
+cycler==0.12.1
+emcee==3.1.6
+filelock==4.2.4
+fonttools==4.69.1
+fsspec==2026.9.0
+iniconfig==2.3.1
+Jinja2==3.1.6
+kiwisolver==1.5.1
+lazy-loader==0.6
+MarkupSafe==3.0.3
+matplotlib==3.11.2
+mpmath==1.3.0
+networkx==3.7
+numpy==2.5.4
+opt_einsum==3.4.0
+packaging==26.3
+pandas==3.1.1
+pillow==13.0.0
+pluggy==1.7.0
+Pygments==2.21.0
+pyparsing==3.3.3
+pyro-api==0.1.2
+pyro-ppl==1.9.2
+pytest==9.2.0
+python-dateutil==4.0.0
+scipy==1.18.1
+setuptools==78.1.0
+sympy==1.14.0
+torch==2.15.0+cpu
+tqdm==4.70.1
+typing_extensions==4.16.0
+tzdata==2026.6
+xarray-einstats==0.11.0
+xarray==2026.9.0
+zuko==1.6.0

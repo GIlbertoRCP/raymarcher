@@ -1,12 +1,33 @@
 {
   "metrics": [
     {
+      "id": "ellis-wormhole",
+      "name": "Ellis wormhole",
+      "description": "A traversable Ellis-Bronnikov wormhole in conformally flat isotropic coordinates.",
+      "header": "ellis-wormhole.cuh",
+      "hasHorizon": false,
+      "hasDisk": false,
+      "exits": [
+        "other side"
+      ],
+      "params": [
+        {
+          "name": "a",
+          "label": "Throat radius",
+          "value": 1,
+          "min": 0.2,
+          "max": 3
+        }
+      ]
+    },
+    {
       "id": "kerr",
       "name": "Kerr",
       "description": "A rotating black hole in outgoing Kerr-Schild coordinates. Spin drags spacetime around with it.",
       "header": "kerr.cuh",
       "hasHorizon": true,
       "hasDisk": true,
+      "exits": [],
       "params": [
         {
           "name": "M",
@@ -31,6 +52,7 @@
       "header": "minkowski.cuh",
       "hasHorizon": false,
       "hasDisk": true,
+      "exits": [],
       "params": [
         {
           "name": "M",
@@ -48,6 +70,7 @@
       "header": "reissner-nordstrom.cuh",
       "hasHorizon": true,
       "hasDisk": true,
+      "exits": [],
       "params": [
         {
           "name": "M",
@@ -72,6 +95,7 @@
       "header": "schwarzschild.cuh",
       "hasHorizon": true,
       "hasDisk": true,
+      "exits": [],
       "params": [
         {
           "name": "M",

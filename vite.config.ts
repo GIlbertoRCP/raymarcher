@@ -14,6 +14,7 @@ export default defineConfig({
       input: {
         plates: page('index.html'),
         verification: page('validation.html'),
+        inverse: page('inverse.html'),
       },
     },
   },

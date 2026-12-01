@@ -1,0 +1,10 @@
+[project]
+name = "raymarcher_infer"
+version = "0.1.0"
+description = "Phase 4 inference engine: the raymarcher emulator and data-domain losses wrapped for Python"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["slow: many fits (deselect with -m 'not slow')"]

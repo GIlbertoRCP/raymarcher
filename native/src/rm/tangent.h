@@ -144,18 +144,16 @@ RM_HD inline TangentResult<Real, P> trace_tangent_rk4(const Real* params, const 
       res.steps = step;
       return res;
     }
+    if (M::EXIT_COUNT > 0 && M::exit_index(y, params) >= 0) {
+      res.fate = FATE_EXIT;
+      res.steps = step;
+      return res;
+    }
     const Real r = sqrt(y[1] * y[1] + y[2] * y[2] + y[3] * y[3]);
     if (r > opt.escape_radius) {
       res.fate = FATE_ESCAPED;
       res.steps = step;
       return res;
-    }
-    Real h = opt.step_fraction * r;
-    if (h < opt.min_step) {
-      h = opt.min_step;
-      for (int d = 0; d < P; ++d) dh[d] = Real(0);
-    } else {
-      for (int d = 0; d < P; ++d) dh[d] = opt.step_fraction * (y[1] * S[8 * d + 1] + y[2] * S[8 * d + 2] + y[3] * S[8 * d + 3]) / r;
     }
 
     tangent_rhs<M, Real, P>(params, dparams, y, S, k1, s1);
@@ -163,6 +161,19 @@ RM_HD inline TangentResult<Real, P> trace_tangent_rk4(const Real* params, const 
       res.fate = FATE_CAPTURED;
       res.steps = step;
       return res;
+    }
+    if (opt.escape_outgoing > Real(0) && r > opt.escape_outgoing && y[1] * k1[1] + y[2] * k1[2] + y[3] * k1[3] > Real(0)) {
+      res.fate = FATE_ESCAPED;
+      res.steps = step;
+      return res;
+    }
+    const Real v = sqrt(k1[1] * k1[1] + k1[2] * k1[2] + k1[3] * k1[3]);
+    Real dhdr, dhdv;
+    const Real h = rk4_step(opt, r, v, &dhdr, &dhdv);
+    for (int d = 0; d < P; ++d) {
+      const Real dr = (y[1] * S[8 * d + 1] + y[2] * S[8 * d + 2] + y[3] * S[8 * d + 3]) / r;
+      const Real dv = v > Real(1e-12) ? (k1[1] * s1[8 * d + 1] + k1[2] * s1[8 * d + 2] + k1[3] * s1[8 * d + 3]) / v : Real(0);
+      dh[d] = dhdr * dr + dhdv * dv;
     }
     auto stage = [&](Real c, const Real* kp, const Real* sp) {
       for (int i = 0; i < 8; ++i) ty[i] = y[i] + c * h * kp[i];
@@ -223,6 +234,10 @@ RM_HD inline TraceOptions<Dual<Real, P>> dual_options(const TraceOptions<Real>& 
   d.rtol = o.rtol;
   d.length_scale = o.length_scale;
   d.crossing = o.crossing;
+  d.far_radius = o.far_radius;
+  d.far_power = o.far_power;
+  d.escape_outgoing = o.escape_outgoing;
+  d.step_cap = o.step_cap;
   return d;
 }
 

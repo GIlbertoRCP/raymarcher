@@ -10,6 +10,10 @@ export interface ShadowEdge {
   points: { x: number; y: number }[];
   /** Mean angular radius about the image centre, degrees. */
   meanRadiusDeg: number;
+  /** 'shadow' for a black-hole horizon, 'exit' for a wormhole throat. */
+  kind: 'shadow' | 'exit';
+  /** Exit label when kind === 'exit'. */
+  exitLabel?: string;
 }
 
 /** Initial ray state for a point (x, y) on the camera's tangent plane. */
@@ -32,33 +36,37 @@ export async function traceShadowEdge(
   options: { directions?: number; maxTan?: number; iterations?: number; signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {},
 ): Promise<ShadowEdge | null> {
   const { directions = 32, maxTan = 1.2, iterations = 11, signal, onProgress } = options;
-  if (!loaded.js.horizon) return null;
+  const hasHorizon = loaded.js.horizon !== null;
+  const hasExit = loaded.js.exits.length > 0;
+  if (!hasHorizon && !hasExit) return null;
+  const kind: 'shadow' | 'exit' = hasHorizon ? 'shadow' : 'exit';
+  const targetFate = hasHorizon ? 'captured' : 'exit';
   const st = new Spacetime(loaded.js, params);
   const traceOpts = { stepFraction: 0.01, maxSteps: 20000, escapeRadius: cam.escapeRadius, disk: false };
-  const captured = (x: number, y: number) => st.trace(rayState(cam, x, y), traceOpts).fate === 'captured';
+  const inside = (x: number, y: number) => st.trace(rayState(cam, x, y), traceOpts).fate === targetFate;
 
-  if (!captured(0, 0)) return null;
+  if (!inside(0, 0)) return null;
 
   const points: { x: number; y: number }[] = [];
   for (let i = 0; i < directions; i++) {
     if (signal?.aborted) return null;
     const angle = (2 * Math.PI * i) / directions;
     const cx = Math.cos(angle), cy = Math.sin(angle);
-    let inside = 0, outside = maxTan;
-    if (captured(cx * outside, cy * outside)) continue; // edge beyond the field of view
+    let lo = 0, hi = maxTan;
+    if (inside(cx * hi, cy * hi)) continue; // edge beyond the field of view
     for (let k = 0; k < iterations; k++) {
-      const mid = (inside + outside) / 2;
-      if (captured(cx * mid, cy * mid)) inside = mid;
-      else outside = mid;
+      const mid = (lo + hi) / 2;
+      if (inside(cx * mid, cy * mid)) lo = mid;
+      else hi = mid;
     }
-    const s = (inside + outside) / 2;
+    const s = (lo + hi) / 2;
     points.push({ x: cx * s, y: cy * s });
     onProgress?.(i + 1, directions);
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   if (points.length < directions / 2) return null;
   const meanRadiusDeg = (points.reduce((sum, p) => sum + Math.atan(Math.hypot(p.x, p.y)), 0) / points.length) * (180 / Math.PI);
-  return { points, meanRadiusDeg };
+  return { points, meanRadiusDeg, kind, exitLabel: hasExit ? loaded.js.exits[0].label : undefined };
 }
 
 export interface DiskEdgeMark {

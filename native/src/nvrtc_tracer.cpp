@@ -83,6 +83,17 @@ std::vector<CatalogEntry> load_catalog(const SourcePaths& paths) {
 }
 
 /** The C++ namespace of a catalog entry: cudaIdentifier in compiler/src/backend-cuda.ts. */
+/** The RM_EMISSION_MODEL environment variable (rm/emission.h): 0 when unset; only 0, 1 and 2 exist. */
+static int emission_model() {
+  const char* v = std::getenv("RM_EMISSION_MODEL");
+  if (!v || !*v) return 0;
+  const int m = std::atoi(v);
+  if (m < 0 || m > 2) throw std::runtime_error("RM_EMISSION_MODEL must be 0, 1 or 2");
+  return m;
+}
+
+static std::string emission_model_suffix() { return emission_model() ? ":em" + std::to_string(emission_model()) : ""; }
+
 static std::string cuda_identifier(const std::string& id) {
   std::string out = id;
   for (char& c : out)
@@ -119,7 +130,7 @@ bool NvrtcTracer::select(const CatalogEntry& metric, Precision precision, Module
   }
   std::string key = metric.id + (fp64 ? ":f64" : ":f32") + (options.rk45 ? ":rk45" : ":rk4") + (options.batch ? ":batch" : "") +
                     (options.tangents > 0 ? ":tan" + std::to_string(options.tangents) : "") +
-                    (std::getenv("RM_NVRTC_PRECISE") ? ":precise" : "");
+                    (std::getenv("RM_NVRTC_PRECISE") ? ":precise" : "") + emission_model_suffix();
   for (const std::string& f : extra) key += " " + f;
   last_compile_ms_ = 0;
   auto it = modules_.find(key);
@@ -168,6 +179,9 @@ bool NvrtcTracer::select(const CatalogEntry& metric, Precision precision, Module
   // Tangent modules keep the default: on the same Kerr batch the cap made fp32 dual tangents 2-4x slower
   // (docs/benchmarks/phase4-step3-tangents-3070.json).
   if (!fp64 && !cap_given && options.tangents == 0) opts.push_back("--maxrregcount=128");
+  // RM_EMISSION_MODEL=n selects an alternative emission model of rm/emission.h (step 8 misspecification test only).
+  const std::string emission_opt = "-DRM_EMISSION_MODEL=" + std::to_string(emission_model());
+  if (emission_model() != 0) opts.push_back(emission_opt.c_str());
   const std::string tangent_opt = "-DRM_TANGENT_P=" + std::to_string(options.tangents);
   if (options.tangents > 0) opts.push_back(tangent_opt.c_str());
   // Fast math (approximate sqrt, division and transcendentals) for the fp32
